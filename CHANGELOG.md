@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- iOS device builds now link. The podspec built Opus for the iOS simulator
+  only, so `ld` rejected `libopus.a` when building for an iPhone. Opus is now
+  built for both and packaged as `Opus.xcframework`.
+
 ## [0.2.1]
 
 ### Fixed
