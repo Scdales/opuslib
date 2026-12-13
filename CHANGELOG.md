@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Build and test against Expo SDK 58 and React Native 0.88. The package still
+  supports apps on Expo SDK 54 and later. The published JavaScript and type
+  declarations are unchanged.
+- The iOS podspec still declares iOS 15.1. Apps on Expo SDK 56 or later get
+  iOS 16.4 from `ExpoModulesCore`, because Expo raises the deployment target
+  of every Expo module during `pod install`.
+
+### Fixed
+
+- `npm pack` no longer includes local native build output (`android/.cxx/`,
+  `ios/opus-build/`) when the example app was built before packing.
+
+### Maintainers
+
+- Node 24 (`.nvmrc`), because React Native 0.88 requires Node 22.13 or later.
+- TypeScript 7 compiles the package.
+- `expo-module-scripts` 56 replaces ESLint with oxlint. `npm run lint` now
+  fails on warnings.
+
 ## [0.2.1]
 
 ### Fixed

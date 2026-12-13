@@ -339,7 +339,7 @@ interface ErrorEvent {
 
 ### iOS
 
-- **Minimum iOS Version:** 15.1+
+- **Minimum iOS Version:** 15.1+. Apps on Expo SDK 56 or later need iOS 16.4+, because Expo SDK 56 raised its own minimum.
 - **Audio Session:** Defaults to the `record` category with `measurement` mode (pure recording, system audio processing disabled). Override it per-session with the optional `iosAudioSession` config — e.g. for simultaneous playback or Bluetooth/speaker routing:
   ```typescript
   await Opuslib.startStreaming({

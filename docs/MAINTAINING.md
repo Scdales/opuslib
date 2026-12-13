@@ -54,11 +54,11 @@ opuslib/
 
 ## Toolchain
 
-- **Node:** pinned in `.nvmrc` (currently `v20.19.4`). Run `nvm use` first.
+- **Node:** pinned in `.nvmrc` (currently `v24.12.0`). Run `nvm use` first.
 - **Build scripts:** all driven by `expo-module-scripts` via `package.json`:
   - `npm run build` — compile TypeScript to `build/`
   - `npm run clean` — remove build artifacts
-  - `npm run lint` — ESLint (config in `.eslintrc.js`)
+  - `npm run lint`: oxlint (config in `oxlint.config.mjs`), fails on warnings
   - `npm test` — Jest via expo-module (no test suite exists yet)
   - `npm run prepare` / `prepublishOnly` — run automatically around publish
 - **iOS native:** Xcode 15+, CMake (for the Opus source build), CocoaPods.

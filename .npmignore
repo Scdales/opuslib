@@ -9,9 +9,12 @@ __tests__
 
 /babel.config.js
 /jest.config.js
+/oxlint.config.mjs
 /android/src/androidTest/
 /android/src/test/
 /android/build/
+/android/.cxx/
+/ios/opus-build/
 /example/
 
 # Internal / maintainer-only material — not for the published package
