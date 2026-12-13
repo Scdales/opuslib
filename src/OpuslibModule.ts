@@ -1,4 +1,4 @@
-import { NativeModule, requireNativeModule, EventEmitter } from 'expo'
+import { type NativeModule, requireNativeModule, EventEmitter } from 'expo'
 
 import type {
   AudioConfig,

@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Build and test against Expo SDK 58 and React Native 0.88. The package still
+  supports apps on Expo SDK 54 and later. The published JavaScript and type
+  declarations are unchanged.
+- Apps on Expo SDK 56 or later need iOS 16.4. See the README.
+
+### Fixed
+
+- `npm pack` no longer includes local native build output (`android/.cxx/`,
+  `ios/opus-build/`) when the example app was built before packing.
+
 ## [0.2.1]
 
 ### Fixed
