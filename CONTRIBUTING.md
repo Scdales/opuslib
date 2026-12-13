@@ -71,7 +71,7 @@ npx expo run:android # Test on Android
 ```bash
 npm run build        # Build TypeScript
 npm run clean        # Clean build artifacts
-npm run lint         # Run ESLint
+npm run lint         # Run oxlint
 ```
 
 ### Testing Changes

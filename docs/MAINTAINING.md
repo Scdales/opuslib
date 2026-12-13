@@ -54,13 +54,13 @@ opuslib/
 
 ## Toolchain
 
-- **Node:** pinned in `.nvmrc` (currently `v20.19.4`). Run `nvm use` first.
+- **Node:** pinned in `.nvmrc`. Run `nvm use` first.
 - **Build scripts:** all driven by `expo-module-scripts` via `package.json`:
   - `npm run build` — compile TypeScript to `build/`
   - `npm run clean` — remove build artifacts
-  - `npm run lint` — ESLint (config in `.eslintrc.js`)
+  - `npm run lint`: oxlint (config in `oxlint.config.mjs`), fails on warnings
   - `npm test` — Jest via expo-module (no test suite exists yet)
-  - `npm run prepare` / `prepublishOnly` — run automatically around publish
+  - `npm run prepare`: cleans and rebuilds `build/`. npm runs it on `npm install`, `npm pack`, `npm publish` and git installs.
 - **iOS native:** Xcode 15+, CMake (for the Opus source build), CocoaPods.
 - **Android native:** Android Studio, NDK, CMake 3.22.1 (per `build.gradle`).
 
@@ -143,7 +143,7 @@ npm pack --dry-run          # audit the tarball contents
 # bump version in package.json (and android/build.gradle if releasing native)
 git tag v0.x.x
 git push --tags
-npm publish                 # prepare / prepublishOnly run automatically
+npm publish                 # prepare runs automatically
 ```
 
 Consider adding a `CHANGELOG.md` (referenced as a TODO in `CONTRIBUTING.md`) and

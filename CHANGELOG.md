@@ -6,8 +6,17 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Build and test against Expo SDK 58 and React Native 0.88. The package still
+  supports apps on Expo SDK 54 and later. The published JavaScript and type
+  declarations are unchanged.
+- Apps on Expo SDK 56 or later need iOS 16.4. See the README.
+
 ### Fixed
 
+- `npm pack` no longer includes local native build output (`android/.cxx/`,
+  `ios/opus-build/`) when the example app was built before packing.
 - iOS device builds now link. The podspec built Opus for the iOS simulator
   only, so `ld` rejected `libopus.a` when building for an iPhone. Opus is now
   built for both and packaged as `Opus.xcframework`.
