@@ -17,6 +17,9 @@ follows [Semantic Versioning](https://semver.org/).
 
 - `npm pack` no longer includes local native build output (`android/.cxx/`,
   `ios/opus-build/`) when the example app was built before packing.
+- iOS device builds now link. The podspec built Opus for the iOS simulator
+  only, so `ld` rejected `libopus.a` when building for an iPhone. Opus is now
+  built for both and packaged as `Opus.xcframework`.
 
 ## [0.2.1]
 
