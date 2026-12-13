@@ -9,7 +9,7 @@
     "clean": "expo-module clean",
     "lint": "oxlint --config oxlint.config.mjs --deny-warnings src",
     "test": "expo-module test",
-    "prepare": "expo-module prepare",
+    "prepare": "expo-module clean && expo-module build",
     "prepublishOnly": "expo-module prepublishOnly",
     "expo-module": "expo-module",
     "open:ios": "xed example/ios",

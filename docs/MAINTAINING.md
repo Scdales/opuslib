@@ -60,7 +60,8 @@ opuslib/
   - `npm run clean` — remove build artifacts
   - `npm run lint`: oxlint (config in `oxlint.config.mjs`), fails on warnings
   - `npm test` — Jest via expo-module (no test suite exists yet)
-  - `npm run prepare` / `prepublishOnly` — run automatically around publish
+  - `npm run prepare`: cleans and rebuilds `build/`. npm runs it on `npm install`, `npm pack` and git installs.
+  - `prepublishOnly`: runs automatically before `npm publish`
 - **iOS native:** Xcode 15+, CMake (for the Opus source build), CocoaPods.
 - **Android native:** Android Studio, NDK, CMake 3.22.1 (per `build.gradle`).
 

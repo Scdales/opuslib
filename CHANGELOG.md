@@ -19,6 +19,9 @@ follows [Semantic Versioning](https://semver.org/).
 
 - `npm pack` no longer includes local native build output (`android/.cxx/`,
   `ios/opus-build/`) when the example app was built before packing.
+- `prepare` now cleans and rebuilds `build/` directly. `expo-module-scripts` 56
+  made `expo-module prepare` a no-op, which would have left `build/` out of
+  `npm pack` tarballs and git installs.
 
 ### Maintainers
 
