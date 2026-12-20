@@ -166,7 +166,7 @@ To move to a newer Opus release:
 ## Key files when debugging
 
 - `ios/OpusEncoder.swift`, `ios/AudioEngineManager.swift` — capture + encode loop
-- `ios/opus_ctl_helpers.c` / `.h`, `ios/OpusCtlHelpers.m` — Opus CTL bridging
+- `ios/OpusCtlHelpers.h`, `ios/OpusCtlHelpers.m` — Opus CTL bridging
 - `android/.../OpusEncoder.kt`, `AudioRecordManager.kt` — capture + encode loop
 - `android/src/main/cpp/opus_jni_wrapper.cpp` — JNI ↔ Opus C boundary
 - `src/Opuslib.types.ts` — the contract shared across all platforms

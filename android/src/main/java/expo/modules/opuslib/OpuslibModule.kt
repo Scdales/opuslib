@@ -3,59 +3,88 @@ package expo.modules.opuslib
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import expo.modules.interfaces.permissions.Permissions
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 
-/**
- * OpuslibModule - Expo module for Opus 1.6.1 audio encoding with DRED support
- *
- * This module provides native audio capture and Opus 1.6.1 encoding with Deep Redundancy (DRED)
- * for improved audio quality on lossy networks.
- */
 class OpuslibModule : Module() {
+  private val stateLock = Any()
   private var audioRecordManager: AudioRecordManager? = null
   private var isStreaming = false
 
   override fun definition() = ModuleDefinition {
     Name("Opuslib")
 
-    // Events
     Events("audioChunk", "amplitude", "audioStarted", "audioEnd", "error")
 
-    // Start streaming method
+    AsyncFunction("getPermissionsAsync") { promise: Promise ->
+      Permissions.getPermissionsWithPermissionsManager(
+        appContext.permissions,
+        promise,
+        Manifest.permission.RECORD_AUDIO
+      )
+    }
+
+    AsyncFunction("requestPermissionsAsync") { promise: Promise ->
+      Permissions.askForPermissionsWithPermissionsManager(
+        appContext.permissions,
+        promise,
+        Manifest.permission.RECORD_AUDIO
+      )
+    }
+
     AsyncFunction("startStreaming") { config: AudioConfig ->
       startStreaming(config)
     }
 
-    // Stop streaming method
     AsyncFunction("stopStreaming") {
       stopStreaming()
     }
 
-    // Pause streaming method
     Function("pauseStreaming") {
       pauseStreaming()
     }
 
-    // Resume streaming method
     Function("resumeStreaming") {
       resumeStreaming()
     }
+
+    OnDestroy {
+      stopStreaming()
+    }
   }
 
-  // MARK: - Public Methods
+  private fun validateConfig(config: AudioConfig) {
+    OpusEncoder.validateConfig(
+      sampleRate = config.sampleRate,
+      channels = config.channels,
+      bitrate = config.bitrate,
+      frameSizeMs = config.frameSize,
+      dredDurationMs = config.dredDuration ?: 0
+    )
+    val framesPerCallback = config.framesPerCallback ?: 1
+    if (framesPerCallback < 1 || framesPerCallback > OpusEncoder.MAX_FRAMES_PER_CALLBACK) {
+      throw AudioStreamException(
+        "INVALID_AUDIO_CONFIG",
+        "framesPerCallback must be between 1 and ${OpusEncoder.MAX_FRAMES_PER_CALLBACK}."
+      )
+    }
+    val interval = config.amplitudeEventInterval ?: 16.0
+    if (!interval.isFinite() || interval <= 0.0) {
+      throw AudioStreamException(
+        "INVALID_AUDIO_CONFIG",
+        "amplitudeEventInterval must be a finite number greater than 0."
+      )
+    }
+  }
 
   private fun startStreaming(config: AudioConfig) {
-    android.util.Log.d(TAG, "🎬 startStreaming() called with DRED: ${config.dredDuration}ms")
+    validateConfig(config)
 
-    if (isStreaming) {
-      throw AudioStreamException("ALREADY_STREAMING", "Audio streaming is already active")
-    }
-
-    // Check microphone permission
     val context = appContext.reactContext ?: throw AudioStreamException(
       "NO_CONTEXT",
       "React context not available"
@@ -72,121 +101,113 @@ class OpuslibModule : Module() {
       )
     }
 
-    android.util.Log.d(TAG, "✅ Microphone permission granted")
-
-    // Create audio record manager
-    android.util.Log.d(TAG, "🏗️ Creating AudioRecordManager...")
-    val manager = AudioRecordManager(context, config)
-    android.util.Log.d(TAG, "✅ AudioRecordManager created")
-
-    // Set up event callbacks — audioStarted/audioEnd come from the encoding thread
-    android.util.Log.d(TAG, "🔗 Setting up event callbacks...")
-    manager.setOnAudioChunk { frames, timestamp, sequenceNumber, duration, frameCount ->
-      // Each frame is an independent Opus packet wrapped in { data, audioLevel? }.
-      val frameObjects = frames.map { frame ->
-        val obj = mutableMapOf<String, Any>("data" to frame.data)
-        frame.audioLevel?.let { obj["audioLevel"] = it }
-        obj
+    val manager = synchronized(stateLock) {
+      if (isStreaming) {
+        throw AudioStreamException("ALREADY_STREAMING", "Audio streaming is already active")
       }
-      // `data` is kept for backward compatibility: the FIRST frame's Opus packet,
-      // sent in the same ByteArray representation existing consumers already read.
-      sendEvent("audioChunk", mapOf(
-        "data" to frames.first().data,
-        "frames" to frameObjects,
-        "timestamp" to timestamp,
-        "sequenceNumber" to sequenceNumber,
-        "duration" to duration,
-        "frameCount" to frameCount
-      ))
+
+      val created = AudioRecordManager(context, config)
+
+      created.setOnAudioChunk { frames, timestamp, sequenceNumber, duration, frameCount ->
+        val frameObjects = frames.map { frame ->
+          val obj = mutableMapOf<String, Any>("data" to frame.data)
+          frame.audioLevel?.let { obj["audioLevel"] = it }
+          obj
+        }
+        sendEvent("audioChunk", mapOf(
+          "data" to frames.first().data,
+          "frames" to frameObjects,
+          "timestamp" to timestamp,
+          "sequenceNumber" to sequenceNumber,
+          "duration" to duration,
+          "frameCount" to frameCount
+        ))
+      }
+
+      created.setOnStarted { timestamp, sampleRate, channels, bitrate, frameSize, preSkip ->
+        sendEvent("audioStarted", mapOf(
+          "timestamp" to timestamp,
+          "sampleRate" to sampleRate,
+          "channels" to channels,
+          "bitrate" to bitrate,
+          "frameSize" to frameSize,
+          "preSkip" to preSkip
+        ))
+      }
+
+      created.setOnEnd { timestamp, totalDuration, totalPackets, totalFrames ->
+        sendEvent("audioEnd", mapOf(
+          "timestamp" to timestamp,
+          "totalDuration" to totalDuration,
+          "totalPackets" to totalPackets,
+          "totalFrames" to totalFrames,
+          "totalCallbacks" to totalPackets
+        ))
+      }
+
+      created.setOnAmplitude { rms, peak, timestamp ->
+        sendEvent("amplitude", mapOf(
+          "rms" to rms,
+          "peak" to peak,
+          "timestamp" to timestamp
+        ))
+      }
+
+      created.setOnError { error, isFatal ->
+        if (isFatal) {
+          synchronized(stateLock) {
+            if (audioRecordManager === created) {
+              audioRecordManager = null
+              isStreaming = false
+            }
+          }
+        }
+        val code = if (error is AudioStreamException) error.code else "AUDIO_CAPTURE_ERROR"
+        sendEvent("error", mapOf(
+          "code" to code,
+          "message" to (error.message ?: "Audio capture error")
+        ))
+      }
+
+      created.prepareAndStartCapture()
+
+      audioRecordManager = created
+      isStreaming = true
+      created
     }
 
-    manager.setOnStarted { timestamp, sampleRate, channels, bitrate, frameSize, preSkip ->
-      sendEvent("audioStarted", mapOf(
-        "timestamp" to timestamp,
-        "sampleRate" to sampleRate,
-        "channels" to channels,
-        "bitrate" to bitrate,
-        "frameSize" to frameSize,
-        "preSkip" to preSkip
-      ))
-    }
-
-    manager.setOnEnd { timestamp, totalDuration, totalPackets ->
-      sendEvent("audioEnd", mapOf(
-        "timestamp" to timestamp,
-        "totalDuration" to totalDuration,
-        "totalPackets" to totalPackets
-      ))
-    }
-
-    manager.setOnAmplitude { rms, peak, timestamp ->
-      sendEvent("amplitude", mapOf(
-        "rms" to rms,
-        "peak" to peak,
-        "timestamp" to timestamp
-      ))
-    }
-
-    manager.setOnError { error ->
-      android.util.Log.e(TAG, "❌ Error from manager: ${error.message}")
-      sendEvent("error", mapOf(
-        "code" to "AUDIO_RECORD_ERROR",
-        "message" to error.message
-      ))
-    }
-
-    // Start audio capture
-    android.util.Log.d(TAG, "🚀 Calling manager.start()...")
-    manager.start()
-    android.util.Log.d(TAG, "✅ manager.start() completed")
-
-    audioRecordManager = manager
-    isStreaming = true
-
-    android.util.Log.d(TAG, "✅ Started streaming")
+    manager.beginDelivering()
   }
 
   private fun stopStreaming() {
-    if (!isStreaming) {
-      return
+    val manager = synchronized(stateLock) {
+      if (!isStreaming) {
+        return
+      }
+      val current = audioRecordManager
+      audioRecordManager = null
+      isStreaming = false
+      current
     }
 
-    // stop() flushes the encoding thread and emits audioEnd before tearing down.
-    audioRecordManager?.stop()
-    audioRecordManager = null
-    isStreaming = false
-
-    android.util.Log.d(TAG, "Stopped streaming")
+    manager?.stop()
   }
 
   private fun pauseStreaming() {
-    if (!isStreaming) {
-      return
+    val manager = synchronized(stateLock) {
+      if (isStreaming) audioRecordManager else null
     }
-
-    audioRecordManager?.pause()
-    android.util.Log.d(TAG, "Paused streaming")
+    manager?.pause()
   }
 
   private fun resumeStreaming() {
-    if (!isStreaming) {
-      return
+    val manager = synchronized(stateLock) {
+      if (isStreaming) audioRecordManager else null
     }
-
-    audioRecordManager?.resume()
-    android.util.Log.d(TAG, "Resumed streaming")
-  }
-
-  companion object {
-    private const val TAG = "OpuslibModule"
+    manager?.resume()
   }
 }
 
-// MARK: - Configuration
-
-/**
- * Audio configuration for Opus encoding
- */
 class AudioConfig : Record {
   @Field
   var sampleRate: Int = 16000
@@ -200,36 +221,26 @@ class AudioConfig : Record {
   @Field
   var frameSize: Double = 20.0
 
-  // Legacy field, still accepted from existing callers. Superseded by
-  // framesPerCallback; kept so existing configs continue to deserialize.
   @Field
-  var packetDuration: Double = 20.0
-
-  // Number of independent Opus frames batched into one audioChunk event.
-  // Defaults to 1 to match the previous one-frame-per-event behavior.
-  @Field
-  var framesPerCallback: Int = 1
+  var packetDuration: Double? = null
 
   @Field
-  var dredDuration: Int = 100  // NEW: DRED recovery duration in ms
+  var framesPerCallback: Int? = 1
 
   @Field
-  var enableAmplitudeEvents: Boolean = false
+  var dredDuration: Int? = 0
 
   @Field
-  var amplitudeEventInterval: Double = 16.0
-
-  // Per-frame audio level (RMS-derived, 0.0..1.0) attached to each frame.
-  @Field
-  var enableAudioLevel: Boolean = false
+  var enableAmplitudeEvents: Boolean? = false
 
   @Field
-  var saveDebugAudio: Boolean = false
+  var amplitudeEventInterval: Double? = 16.0
+
+  @Field
+  var enableAudioLevel: Boolean? = false
+
+  @Field
+  var saveDebugAudio: Boolean? = false
 }
 
-// MARK: - Errors
-
-/**
- * Custom exception for audio streaming errors
- */
 class AudioStreamException(code: String, message: String) : CodedException(code, message, null)

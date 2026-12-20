@@ -2,151 +2,166 @@ package expo.modules.opuslib
 
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-/**
- * A single encoded Opus frame with optional per-frame audio level.
- */
 data class EncodedFrame(
   val data: ByteArray,
-  val audioLevel: Float?  // null when enableAudioLevel is false
+  val audioLevel: Float?
 )
 
-/**
- * AudioProcessor - Dedicated encoding thread for Opus 1.6.1 encoding and dispatch.
- *
- * The capture thread (AudioRecordManager) only reads PCM; this class owns the
- * encoder and runs all encoding work on a single dedicated thread:
- * - Owns a HandlerThread + Handler (a serial work queue)
- * - The capture thread calls pushSamples() which copies the data and posts it
- *   to this thread, so the capture loop never blocks on encoding
- * - All mutable state (pendingSamples, encoder, sequenceNumber, packet buffer)
- *   is only touched on the HandlerThread — no locks needed
- * - audioStarted/audioEnd events are emitted from this thread too, so preSkip
- *   and sequenceNumber are read without any cross-thread risk
- */
 class AudioProcessor(private val config: AudioConfig) {
   companion object {
-    private const val TAG = "AudioProcessor"
+    private const val SYNC_TIMEOUT_MS = 2000L
   }
 
-  // Encoding thread + its serial work queue
   private var handlerThread: HandlerThread? = null
+  @Volatile
   private var handler: Handler? = null
 
-  // All fields below are only accessed on handlerThread — no locks needed
   private var opusEncoder: OpusEncoder? = null
-  private val pendingSamples = mutableListOf<Short>()
-  private val samplesPerFrame: Int = (config.sampleRate * config.frameSize / 1000.0).toInt()
-  private val framesPerPacket: Int = Math.max(1, config.framesPerCallback)
-  private var packetFrames = mutableListOf<EncodedFrame>()  // independent Opus packets with per-frame level
+  private val samplesPerFrame: Int = (config.sampleRate * config.frameSize / 1000.0).roundToInt()
+  private val framesPerPacket: Int = max(1, config.framesPerCallback ?: 1)
+  private var pendingBuffer = ShortArray(max(samplesPerFrame * 4, 1024))
+  private val frameBuffer = ShortArray(samplesPerFrame)
+  private val debugPcmBytes = ByteArray(samplesPerFrame * 2)
+  private var pendingStart = 0
+  private var pendingEnd = 0
+  private val packetFrames = mutableListOf<EncodedFrame>()
   private var sequenceNumber: Int = 0
+  private var totalFrames: Int = 0
   private var startTime: Double = 0.0
+  private var lastAmplitudeTime: Double = 0.0
 
-  // Whether to compute per-frame audio level
-  private val enableAudioLevel: Boolean = config.enableAudioLevel
+  private val enableAudioLevel: Boolean = config.enableAudioLevel ?: false
+  private val enableAmplitudeEvents: Boolean = config.enableAmplitudeEvents ?: false
+  private val amplitudeEventInterval: Double = run {
+    val raw = config.amplitudeEventInterval ?: 16.0
+    if (raw.isFinite()) max(1.0, raw) else 16.0
+  }
 
-  // Debug file output
   private var pcmFileOutputStream: FileOutputStream? = null
 
-  // Event callbacks (all invoked on encoding thread)
-  // onAudioChunk: (frames, timestamp, sequenceNumber, duration, frameCount)
   private var onAudioChunk: ((List<EncodedFrame>, Double, Int, Double, Int) -> Unit)? = null
   private var onStarted: ((timestamp: Double, sampleRate: Int, channels: Int, bitrate: Int, frameSize: Double, preSkip: Int) -> Unit)? = null
-  private var onEnd: ((timestamp: Double, totalDuration: Double, totalPackets: Int) -> Unit)? = null
+  private var onEnd: ((timestamp: Double, totalDuration: Double, totalPackets: Int, totalFrames: Int) -> Unit)? = null
+  private var onAmplitude: ((Float, Float, Double) -> Unit)? = null
+  private var onError: ((Exception) -> Unit)? = null
 
-  /**
-   * Start the encoding thread, create the Opus encoder, emit audioStarted.
-   * Encoder init + preSkip read happen on the same thread — no cross-thread risk.
-   */
-  fun start(debugFile: File? = null) {
-    val thread = HandlerThread("OpusEncodingThread").apply { start() }
-    handlerThread = thread
-    handler = Handler(thread.looper)
-
-    val ready = CountDownLatch(1)
-    handler!!.post {
-      // Init encoder on encoding thread
-      _initEncoder()
-
-      // Debug file
-      if (debugFile != null) {
-        try {
-          pcmFileOutputStream = FileOutputStream(debugFile)
-          Log.d(TAG, "Debug PCM file: ${debugFile.absolutePath}")
-        } catch (e: Exception) {
-          Log.e(TAG, "Failed to create debug file: ${e.message}")
-        }
+  private fun postAndAwait(block: () -> Unit): Boolean {
+    val h = handler ?: return false
+    val latch = CountDownLatch(1)
+    val posted = h.post {
+      try {
+        block()
+      } finally {
+        latch.countDown()
       }
+    }
+    if (!posted) {
+      return false
+    }
+    return try {
+      latch.await(SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      false
+    }
+  }
 
-      // Emit audioStarted on encoding thread — preSkip read is safe here
+  fun prepare(debugFile: File? = null) {
+    val thread = HandlerThread("OpusEncodingThread").apply { start() }
+    val h = Handler(thread.looper)
+    handlerThread = thread
+    handler = h
+
+    var initError: Throwable? = null
+    val completed = postAndAwait {
+      try {
+        opusEncoder = OpusEncoder(
+          sampleRate = config.sampleRate,
+          channels = config.channels,
+          bitrate = config.bitrate,
+          frameSizeMs = config.frameSize,
+          dredDurationMs = config.dredDuration ?: 0
+        )
+        if (debugFile != null) {
+          pcmFileOutputStream = FileOutputStream(debugFile)
+        }
+      } catch (t: Throwable) {
+        initError = t
+      }
+    }
+
+    if (!completed && initError == null) {
+      initError = AudioStreamException("OPUS_ENCODING_ERROR", "Encoder thread failed to initialize")
+    }
+
+    initError?.let { error ->
+      abort()
+      throw error
+    }
+  }
+
+  fun emitStarted() {
+    postAndAwait {
+      val encoder = opusEncoder ?: return@postAndAwait
       startTime = System.currentTimeMillis().toDouble()
-      val preSkip = opusEncoder?.preSkip ?: 0
+      lastAmplitudeTime = 0.0
       onStarted?.invoke(
         startTime,
         config.sampleRate,
         config.channels,
         config.bitrate,
         config.frameSize,
-        preSkip
+        encoder.preSkip
       )
-
-      ready.countDown()
     }
-    ready.await()
-
-    Log.d(TAG, "Started: ${config.sampleRate}Hz, ${config.channels}ch, frame=$samplesPerFrame samples")
   }
 
-  /**
-   * Push raw PCM samples from the capture thread (copy + post, no shared state).
-   */
   fun pushSamples(samples: ShortArray, count: Int) {
+    if (count <= 0) return
     val buf = samples.copyOf(count)
     handler?.post {
-      for (s in buf) {
-        pendingSamples.add(s)
-      }
-      _processFrames()
+      if (opusEncoder == null) return@post
+      appendPending(buf)
+      processFrames()
     }
   }
 
-  /**
-   * Synchronously flush remaining audio, emit audioEnd, destroy encoder, stop thread.
-   * All sequenceNumber/encoder access happens on the encoding thread — no cross-thread risk.
-   */
   fun flushAndStop() {
-    val h = handler ?: return
-    val done = CountDownLatch(1)
-    h.post {
-      _flushRemainingFrames()
+    postAndAwait {
+      try {
+        flushRemainingFrames()
 
-      // Emit audioEnd on encoding thread — sequenceNumber read is safe here
-      val stopTime = System.currentTimeMillis().toDouble()
-      val totalDuration = stopTime - startTime
-      onEnd?.invoke(stopTime, totalDuration, sequenceNumber)
-
-      // Destroy encoder on the same thread that used it
-      opusEncoder?.destroy()
-      opusEncoder = null
-      pendingSamples.clear()
-      pcmFileOutputStream?.close()
-      pcmFileOutputStream = null
-      done.countDown()
+        val stopTime = System.currentTimeMillis().toDouble()
+        val totalDuration = if (startTime > 0.0) max(0.0, stopTime - startTime) else 0.0
+        onEnd?.invoke(stopTime, totalDuration, sequenceNumber, totalFrames)
+      } finally {
+        cleanupEncoderResources()
+      }
     }
-    done.await()
 
-    handlerThread?.quitSafely()
-    handlerThread = null
-    handler = null
-
-    Log.d(TAG, "Flushed and stopped")
+    quitThread()
   }
 
-  // MARK: - Event callback setters
+  fun abort() {
+    postAndAwait {
+      cleanupEncoderResources()
+    }
+
+    quitThread()
+  }
 
   fun setOnAudioChunk(callback: (List<EncodedFrame>, Double, Int, Double, Int) -> Unit) {
     this.onAudioChunk = callback
@@ -156,118 +171,188 @@ class AudioProcessor(private val config: AudioConfig) {
     this.onStarted = callback
   }
 
-  fun setOnEnd(callback: (timestamp: Double, totalDuration: Double, totalPackets: Int) -> Unit) {
+  fun setOnEnd(callback: (timestamp: Double, totalDuration: Double, totalPackets: Int, totalFrames: Int) -> Unit) {
     this.onEnd = callback
   }
 
-  // MARK: - Encoding thread internals (all below only called on HandlerThread)
-
-  private fun _initEncoder() {
-    opusEncoder = OpusEncoder(
-      sampleRate = config.sampleRate,
-      channels = config.channels,
-      bitrate = config.bitrate,
-      frameSizeMs = config.frameSize,
-      dredDurationMs = config.dredDuration
-    )
-    Log.d(TAG, "Opus encoder created, preSkip=${opusEncoder?.preSkip}")
+  fun setOnAmplitude(callback: (Float, Float, Double) -> Unit) {
+    this.onAmplitude = callback
   }
 
-  private fun _processFrames() {
+  fun setOnError(callback: (Exception) -> Unit) {
+    this.onError = callback
+  }
+
+  private fun cleanupEncoderResources() {
+    opusEncoder?.destroy()
+    opusEncoder = null
+    pendingStart = 0
+    pendingEnd = 0
+    packetFrames.clear()
+    try {
+      pcmFileOutputStream?.close()
+    } catch (_: Exception) {
+    }
+    pcmFileOutputStream = null
+  }
+
+  private fun quitThread() {
+    handlerThread?.quitSafely()
+    handlerThread = null
+    handler = null
+  }
+
+  private fun availableSampleCount(): Int = pendingEnd - pendingStart
+
+  private fun appendPending(samples: ShortArray) {
+    val available = availableSampleCount()
+    val needed = available + samples.size
+    if (needed > pendingBuffer.size) {
+      val newCapacity = max(pendingBuffer.size * 2, needed)
+      val grown = ShortArray(newCapacity)
+      if (available > 0) {
+        System.arraycopy(pendingBuffer, pendingStart, grown, 0, available)
+      }
+      pendingBuffer = grown
+      pendingStart = 0
+      pendingEnd = available
+    } else if (pendingEnd + samples.size > pendingBuffer.size) {
+      if (available > 0) {
+        System.arraycopy(pendingBuffer, pendingStart, pendingBuffer, 0, available)
+      }
+      pendingStart = 0
+      pendingEnd = available
+    }
+    System.arraycopy(samples, 0, pendingBuffer, pendingEnd, samples.size)
+    pendingEnd += samples.size
+  }
+
+  private fun computeMetrics(samples: ShortArray, offset: Int, length: Int): Pair<Float, Float> {
+    if (length <= 0) return 0f to 0f
+    var sumSquares = 0.0
+    var maxAbs = 0.0
+    for (i in offset until (offset + length)) {
+      val normalized = abs(samples[i].toDouble()) / 32768.0
+      sumSquares += normalized * normalized
+      if (normalized > maxAbs) {
+        maxAbs = normalized
+      }
+    }
+    val rms = sqrt(sumSquares / length)
+    return min(1.0, rms).toFloat() to min(1.0, maxAbs).toFloat()
+  }
+
+  private fun computeAudioLevel(rms: Float): Float {
+    val dB = 20.0 * log10(max(rms.toDouble(), 1e-10))
+    val dbFloor = -35.0
+    val dbCeiling = -6.0
+    return max(0.0, min(1.0, (dB - dbFloor) / (dbCeiling - dbFloor))).toFloat()
+  }
+
+  private fun maybeEmitAmplitude(rms: Float, peak: Float, timestampMs: Double) {
+    if (!enableAmplitudeEvents) return
+    if (lastAmplitudeTime == 0.0 || (timestampMs - lastAmplitudeTime) >= amplitudeEventInterval) {
+      lastAmplitudeTime = timestampMs
+      onAmplitude?.invoke(rms, peak, timestampMs)
+    }
+  }
+
+  private fun writeDebugPCM(frameData: ShortArray) {
+    val fos = pcmFileOutputStream ?: return
+    try {
+      ByteBuffer.wrap(debugPcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frameData)
+      fos.write(debugPcmBytes)
+    } catch (_: Exception) {
+      try {
+        fos.close()
+      } catch (_: Exception) {
+      }
+      pcmFileOutputStream = null
+    }
+  }
+
+  private fun emitCurrentBatch(timestampMs: Double) {
+    if (packetFrames.isEmpty()) return
+    val frameCount = packetFrames.size
+    val duration = frameCount * config.frameSize
+    onAudioChunk?.invoke(packetFrames.toList(), timestampMs, sequenceNumber, duration, frameCount)
+    sequenceNumber++
+    packetFrames.clear()
+  }
+
+  private fun encodeFrame(encoder: OpusEncoder, frameData: ShortArray): ByteArray? {
+    return try {
+      encoder.encode(frameData, samplesPerFrame)
+    } catch (e: Exception) {
+      onError?.invoke(
+        if (e is AudioStreamException) e
+        else AudioStreamException("OPUS_ENCODING_ERROR", e.message ?: "Opus encoding failed")
+      )
+      null
+    }
+  }
+
+  private fun processFrames() {
     val encoder = opusEncoder ?: return
 
-    while (pendingSamples.size >= samplesPerFrame) {
-      val frameData = ShortArray(samplesPerFrame)
-      for (i in 0 until samplesPerFrame) {
-        frameData[i] = pendingSamples.removeAt(0)
-      }
+    while (availableSampleCount() >= samplesPerFrame) {
+      System.arraycopy(pendingBuffer, pendingStart, frameBuffer, 0, samplesPerFrame)
+      pendingStart += samplesPerFrame
 
-      // Debug PCM file
-      pcmFileOutputStream?.let { fos ->
-        val bytes = ByteArray(frameData.size * 2)
-        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frameData)
-        fos.write(bytes)
-      }
+      writeDebugPCM(frameBuffer)
 
-      // Encode single frame to Opus
-      val opusData = try {
-        encoder.encode(frameData, samplesPerFrame)
-      } catch (e: Exception) {
-        Log.e(TAG, "Opus encode error: ${e.message}")
-        continue
-      }
-
+      val opusData = encodeFrame(encoder, frameBuffer)
       if (opusData == null || opusData.isEmpty()) {
-        Log.w(TAG, "Opus encode returned null/empty")
         continue
       }
 
-      // Per-frame audio level (RMS → dBFS → 0~1)
+      val nowMs = System.currentTimeMillis().toDouble()
       var frameLevel: Float? = null
-      if (enableAudioLevel) {
-        var sumSquares = 0.0
-        for (sample in frameData) {
-          val s = sample.toDouble() / 32768.0
-          sumSquares += s * s
+      if (enableAudioLevel || enableAmplitudeEvents) {
+        val (rms, peak) = computeMetrics(frameBuffer, 0, frameBuffer.size)
+        if (enableAudioLevel) {
+          frameLevel = computeAudioLevel(rms)
         }
-        val rms = Math.sqrt(sumSquares / frameData.size)
-        val dB = 20.0 * Math.log10(Math.max(rms, 1e-10))
-        val dbFloor = -35.0
-        val dbCeiling = -6.0
-        frameLevel = Math.max(0.0, Math.min(1.0, (dB - dbFloor) / (dbCeiling - dbFloor))).toFloat()
+        maybeEmitAmplitude(rms, peak, nowMs)
       }
 
-      // Accumulate encoded frame as an independent packet (no byte concatenation)
       packetFrames.add(EncodedFrame(data = opusData, audioLevel = frameLevel))
+      totalFrames++
 
-      // Emit when we have enough frames (framesPerCallback)
       if (packetFrames.size >= framesPerPacket) {
-        val timestampMs = System.currentTimeMillis().toDouble()
-        val frameCount = packetFrames.size
-        val duration = frameCount * config.frameSize
-        onAudioChunk?.invoke(packetFrames.toList(), timestampMs, sequenceNumber, duration, frameCount)
-        sequenceNumber++
-        packetFrames.clear()
+        emitCurrentBatch(nowMs)
       }
+    }
+
+    if (pendingStart == pendingEnd) {
+      pendingStart = 0
+      pendingEnd = 0
     }
   }
 
-  private fun _flushRemainingFrames() {
+  private fun flushRemainingFrames() {
+    processFrames()
     val encoder = opusEncoder ?: return
 
-    // Pad remaining PCM with silence to fill the last frame
-    if (pendingSamples.isNotEmpty() && pendingSamples.size < samplesPerFrame) {
-      while (pendingSamples.size < samplesPerFrame) {
-        pendingSamples.add(0)
+    val remaining = availableSampleCount()
+    if (remaining > 0) {
+      val unpaddedLevel: Float? = if (enableAudioLevel) {
+        val (rms, _) = computeMetrics(pendingBuffer, pendingStart, remaining)
+        computeAudioLevel(rms)
+      } else null
+
+      System.arraycopy(pendingBuffer, pendingStart, frameBuffer, 0, remaining)
+      frameBuffer.fill(0, remaining, samplesPerFrame)
+      pendingStart = 0
+      pendingEnd = 0
+
+      val opusData = encodeFrame(encoder, frameBuffer)
+      if (opusData != null && opusData.isNotEmpty()) {
+        packetFrames.add(EncodedFrame(data = opusData, audioLevel = unpaddedLevel))
+        totalFrames++
       }
     }
 
-    // Encode remaining frames
-    while (pendingSamples.size >= samplesPerFrame) {
-      val frameData = ShortArray(samplesPerFrame)
-      for (i in 0 until samplesPerFrame) {
-        frameData[i] = pendingSamples.removeAt(0)
-      }
-
-      val opusData = try {
-        encoder.encode(frameData, samplesPerFrame)
-      } catch (e: Exception) {
-        continue
-      }
-
-      if (opusData == null || opusData.isEmpty()) continue
-      // Flush frames get level 0 (silence-padded)
-      packetFrames.add(EncodedFrame(data = opusData, audioLevel = if (enableAudioLevel) 0.0f else null))
-    }
-
-    // Flush any remaining frames (even if fewer than framesPerPacket)
-    if (packetFrames.isNotEmpty()) {
-      val timestampMs = System.currentTimeMillis().toDouble()
-      val frameCount = packetFrames.size
-      val duration = frameCount * config.frameSize
-      onAudioChunk?.invoke(packetFrames.toList(), timestampMs, sequenceNumber, duration, frameCount)
-      sequenceNumber++
-      packetFrames.clear()
-    }
+    emitCurrentBatch(System.currentTimeMillis().toDouble())
   }
 }

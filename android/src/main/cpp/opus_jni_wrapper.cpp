@@ -1,25 +1,34 @@
 #include <jni.h>
 #include <android/log.h>
 #include <opus.h>
+#include <cstdio>
 #include <cstring>
 
 #define LOG_TAG "OpusJNI"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+bool isSupportedSampleRate(jint sample_rate) {
+  return sample_rate == 8000 ||
+         sample_rate == 12000 ||
+         sample_rate == 16000 ||
+         sample_rate == 24000 ||
+         sample_rate == 48000;
+}
+
+void throwIllegalState(JNIEnv *env, const char *message) {
+  jclass cls = env->FindClass("java/lang/IllegalStateException");
+  if (cls != nullptr) {
+    env->ThrowNew(cls, message);
+    env->DeleteLocalRef(cls);
+  }
+}
+
+}
 
 extern "C" {
 
-/**
- * Create Opus encoder with DRED support
- *
- * @param env JNI environment
- * @param thiz Java object instance
- * @param sample_rate Sample rate in Hz (8000, 12000, 16000, 24000, 48000)
- * @param channels Number of channels (1=mono, 2=stereo)
- * @param bitrate Target bitrate in bits/second
- * @param dred_duration_ms DRED recovery duration in milliseconds (0-100)
- * @return Encoder pointer as jlong, or 0 on failure
- */
 JNIEXPORT jlong JNICALL
 Java_expo_modules_opuslib_OpusEncoder_nativeCreate(
     JNIEnv *env,
@@ -29,9 +38,17 @@ Java_expo_modules_opuslib_OpusEncoder_nativeCreate(
     jint bitrate,
     jint dred_duration_ms
 ) {
-  int error = 0;
+  if (channels != 1 ||
+      !isSupportedSampleRate(sample_rate) ||
+      bitrate < 500 ||
+      bitrate > 512000 ||
+      dred_duration_ms < 0 ||
+      dred_duration_ms > 1000) {
+    LOGE("Invalid Opus config: %dHz, %dch, %dbps, dred=%dms", sample_rate, channels, bitrate, dred_duration_ms);
+    return 0;
+  }
 
-  // Create Opus encoder
+  int error = 0;
   OpusEncoder *encoder = opus_encoder_create(
     sample_rate,
     channels,
@@ -44,66 +61,52 @@ Java_expo_modules_opuslib_OpusEncoder_nativeCreate(
     return 0;
   }
 
-  LOGI("Opus encoder created: %dHz, %dch, %dkbps", sample_rate, channels, bitrate / 1000);
-
-  // Set bitrate
-  int result = opus_encoder_ctl(encoder, OPUS_SET_BITRATE(bitrate));
-  if (result != OPUS_OK) {
-    LOGE("Failed to set bitrate: error %d", result);
-  } else {
-    LOGI("Bitrate set to %d bps", bitrate);
+  if (opus_encoder_ctl(encoder, OPUS_SET_BITRATE(bitrate)) != OPUS_OK) {
+    LOGE("Failed to set bitrate %d", bitrate);
+    opus_encoder_destroy(encoder);
+    return 0;
   }
 
-  // Enable DRED if duration > 0
+  opus_encoder_ctl(encoder, OPUS_SET_VBR(1));
+  opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY(10));
+  opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(0));
+  opus_encoder_ctl(encoder, OPUS_SET_DTX(0));
+
   if (dred_duration_ms > 0) {
-    result = opus_encoder_ctl(encoder, OPUS_SET_DRED_DURATION(dred_duration_ms));
-    if (result != OPUS_OK) {
-      LOGE("DRED not available or failed to configure: error %d", result);
-      LOGE("This may indicate Opus was not compiled with DRED support");
-    } else {
-      LOGI("DRED enabled: %dms recovery duration", dred_duration_ms);
-    }
+    opus_encoder_ctl(encoder, OPUS_SET_DRED_DURATION(dred_duration_ms));
   }
 
-  // Return encoder pointer as long
   return reinterpret_cast<jlong>(encoder);
 }
 
-/**
- * Encode PCM data to Opus
- *
- * @param env JNI environment
- * @param thiz Java object instance
- * @param encoder_ptr Encoder pointer from nativeCreate
- * @param pcm_data PCM samples as short array (Int16)
- * @param frame_size Number of samples per channel
- * @return Opus-encoded bytes, or null on failure
- */
 JNIEXPORT jbyteArray JNICALL
 Java_expo_modules_opuslib_OpusEncoder_nativeEncode(
     JNIEnv *env,
     jobject thiz,
     jlong encoder_ptr,
     jshortArray pcm_data,
-    jint frame_size
+    jint frame_size,
+    jint channels
 ) {
   OpusEncoder *encoder = reinterpret_cast<OpusEncoder*>(encoder_ptr);
-  if (!encoder) {
-    LOGE("Encoder pointer is null");
+  if (!encoder || !pcm_data || frame_size <= 0 || channels != 1) {
+    throwIllegalState(env, "Invalid Opus encode arguments");
     return nullptr;
   }
 
-  // Get PCM data from Java short array
+  const jsize array_len = env->GetArrayLength(pcm_data);
+  if (array_len < frame_size * channels) {
+    throwIllegalState(env, "PCM buffer smaller than frame size");
+    return nullptr;
+  }
+
   jshort *pcm = env->GetShortArrayElements(pcm_data, nullptr);
   if (!pcm) {
-    LOGE("Failed to get PCM data");
+    throwIllegalState(env, "Failed to access PCM buffer");
     return nullptr;
   }
 
-  // Allocate output buffer (4000 bytes max for Opus packets)
   unsigned char output[4000];
-
-  // Encode PCM to Opus
   int encoded_bytes = opus_encode(
     encoder,
     pcm,
@@ -112,28 +115,24 @@ Java_expo_modules_opuslib_OpusEncoder_nativeEncode(
     sizeof(output)
   );
 
-  // Release PCM data (JNI_ABORT means don't copy back changes)
   env->ReleaseShortArrayElements(pcm_data, pcm, JNI_ABORT);
 
-  // Check encoding result
   if (encoded_bytes < 0) {
-    LOGE("Encoding failed: error %d", encoded_bytes);
+    char message[96];
+    std::snprintf(message, sizeof(message), "Opus encoding failed (error %d)", encoded_bytes);
+    throwIllegalState(env, message);
     return nullptr;
   }
 
   if (encoded_bytes == 0) {
-    LOGE("Encoded 0 bytes (DTX or silence)");
     return nullptr;
   }
 
-  // Create Java byte array with encoded data
   jbyteArray result = env->NewByteArray(encoded_bytes);
   if (!result) {
-    LOGE("Failed to allocate byte array");
     return nullptr;
   }
 
-  // Copy encoded data to Java byte array
   env->SetByteArrayRegion(
     result,
     0,
@@ -144,17 +143,6 @@ Java_expo_modules_opuslib_OpusEncoder_nativeEncode(
   return result;
 }
 
-/**
- * Get Opus encoder lookahead (pre-skip samples)
- *
- * Decoders should skip this many samples at the start of the stream to account
- * for the encoder's algorithmic delay.
- *
- * @param env JNI environment
- * @param thiz Java object instance
- * @param encoder_ptr Encoder pointer from nativeCreate
- * @return Lookahead in samples, or 0 on failure
- */
 JNIEXPORT jint JNICALL
 Java_expo_modules_opuslib_OpusEncoder_nativeGetLookahead(
     JNIEnv *env,
@@ -163,28 +151,18 @@ Java_expo_modules_opuslib_OpusEncoder_nativeGetLookahead(
 ) {
   OpusEncoder *encoder = reinterpret_cast<OpusEncoder*>(encoder_ptr);
   if (!encoder) {
-    LOGE("Encoder pointer is null");
     return 0;
   }
 
   opus_int32 lookahead = 0;
   int result = opus_encoder_ctl(encoder, OPUS_GET_LOOKAHEAD(&lookahead));
   if (result != OPUS_OK) {
-    LOGE("Failed to get lookahead: error %d", result);
     return 0;
   }
 
-  LOGI("Opus lookahead (pre-skip): %d samples", lookahead);
   return static_cast<jint>(lookahead);
 }
 
-/**
- * Destroy Opus encoder and free resources
- *
- * @param env JNI environment
- * @param thiz Java object instance
- * @param encoder_ptr Encoder pointer from nativeCreate
- */
 JNIEXPORT void JNICALL
 Java_expo_modules_opuslib_OpusEncoder_nativeDestroy(
     JNIEnv *env,
@@ -194,8 +172,7 @@ Java_expo_modules_opuslib_OpusEncoder_nativeDestroy(
   OpusEncoder *encoder = reinterpret_cast<OpusEncoder*>(encoder_ptr);
   if (encoder) {
     opus_encoder_destroy(encoder);
-    LOGI("Opus encoder destroyed");
   }
 }
 
-} // extern "C"
+}

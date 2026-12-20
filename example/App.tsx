@@ -1,87 +1,128 @@
-import { useState } from 'react';
-import Opuslib from 'opuslib';
-import { Button, SafeAreaView, ScrollView, Text, View, StyleSheet, Platform, PermissionsAndroid } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Opuslib, { type Subscription } from 'opuslib';
+import { Button, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+const STREAM_CONFIG = {
+  sampleRate: 16000,
+  channels: 1,
+  bitrate: 24000,
+  frameSize: 20,
+  framesPerCallback: 5,
+  enableAudioLevel: true,
+} as const;
 
 export default function App() {
   const [isRecording, setIsRecording] = useState(false);
-  const [packetCount, setPacketCount] = useState(0);
+  const [isBusy, setIsBusy] = useState(false);
+  const [frameCount, setFrameCount] = useState(0);
   const [totalBytes, setTotalBytes] = useState(0);
+  const [preSkip, setPreSkip] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const subscriptionsRef = useRef<Subscription[]>([]);
+  const frameCountRef = useRef(0);
+  const totalBytesRef = useRef(0);
+
+  const removeSubscriptions = useCallback(() => {
+    for (const sub of subscriptionsRef.current) {
+      sub.remove();
+    }
+    subscriptionsRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      removeSubscriptions();
+      Opuslib.stopStreaming().catch(() => {});
+    };
+  }, [removeSubscriptions]);
+
   const startRecording = async () => {
+    if (isBusy || isRecording) return;
+    setIsBusy(true);
     try {
       setError(null);
-      setPacketCount(0);
+      setFrameCount(0);
       setTotalBytes(0);
+      setPreSkip(null);
+      frameCountRef.current = 0;
+      totalBytesRef.current = 0;
 
-      // Request microphone permission on Android
-      if (Platform.OS === 'android') {
-        const granted = await PermissionsAndroid.request(
-          PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-          {
-            title: 'Microphone Permission',
-            message: 'This app needs access to your microphone to record audio.',
-            buttonNeutral: 'Ask Me Later',
-            buttonNegative: 'Cancel',
-            buttonPositive: 'OK',
-          }
-        );
-        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-          setError('Microphone permission denied');
-          return;
-        }
+      const permission = await Opuslib.requestPermissionsAsync();
+      if (!permission.granted) {
+        setError('Microphone permission denied');
+        return;
       }
 
-      // Subscribe to audio chunks
-      const subscription = Opuslib.addListener('audioChunk', (event) => {
-        setPacketCount((prev) => prev + 1);
-        setTotalBytes((prev) => prev + event.data.byteLength);
-        console.log(`Received Opus packet #${packetCount}: ${event.data.byteLength} bytes`);
+      removeSubscriptions();
+
+      const startedSub = Opuslib.addAudioStartedListener((event) => {
+        setPreSkip(event.preSkip);
       });
 
-      // Start streaming with DRED enabled
-      await Opuslib.startStreaming({
-        sampleRate: 16000,
-        channels: 1,
-        bitrate: 24000,
-        frameSize: 20,
-        packetDuration: 100,
-        dredDuration: 100, // Enable 100ms DRED recovery
+      const chunkSub = Opuslib.addListener('audioChunk', (event) => {
+        let batchBytes = 0;
+        for (const frame of event.frames) {
+          batchBytes += frame.data.byteLength;
+        }
+        frameCountRef.current += event.frames.length;
+        totalBytesRef.current += batchBytes;
+        setFrameCount(frameCountRef.current);
+        setTotalBytes(totalBytesRef.current);
       });
 
+      const endSub = Opuslib.addAudioEndListener(() => {
+        setIsRecording(false);
+        removeSubscriptions();
+      });
+
+      const errorSub = Opuslib.addErrorListener((event) => {
+        setError(`${event.code}: ${event.message}`);
+        setIsRecording(false);
+      });
+
+      subscriptionsRef.current = [startedSub, chunkSub, endSub, errorSub];
+
+      await Opuslib.startStreaming(STREAM_CONFIG);
       setIsRecording(true);
-      console.log('Recording started with Opus 1.6.1 support');
     } catch (err) {
+      removeSubscriptions();
+      setIsRecording(false);
       setError(err instanceof Error ? err.message : String(err));
-      console.error('Failed to start recording:', err);
+    } finally {
+      setIsBusy(false);
     }
   };
 
   const stopRecording = async () => {
+    if (isBusy || !isRecording) return;
+    setIsBusy(true);
     try {
       await Opuslib.stopStreaming();
       setIsRecording(false);
-      console.log(`Recording stopped. Total: ${packetCount} packets, ${totalBytes} bytes`);
     } catch (err) {
+      removeSubscriptions();
+      setIsRecording(false);
       setError(err instanceof Error ? err.message : String(err));
-      console.error('Failed to stop recording:', err);
+    } finally {
+      setIsBusy(false);
     }
   };
 
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView style={styles.scrollView}>
-        <Text style={styles.header}>Opus 1.6.1 with DRED</Text>
-        <Text style={styles.subtitle}>iOS Native Audio Encoding Example</Text>
+        <Text style={styles.header}>opuslib</Text>
+        <Text style={styles.subtitle}>Real-time Opus 1.6.1 Audio Encoding Example</Text>
 
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Configuration</Text>
-          <InfoRow label="Sample Rate" value="16 kHz" />
-          <InfoRow label="Bitrate" value="24 kbps" />
+          <InfoRow label="Sample Rate" value={`${STREAM_CONFIG.sampleRate / 1000} kHz`} />
+          <InfoRow label="Bitrate" value={`${STREAM_CONFIG.bitrate / 1000} kbps`} />
           <InfoRow label="Channels" value="Mono" />
-          <InfoRow label="Frame Size" value="20 ms" />
-          <InfoRow label="Packet Duration" value="100 ms" />
-          <InfoRow label="DRED Recovery" value="100 ms" />
+          <InfoRow label="Frame Size" value={`${STREAM_CONFIG.frameSize} ms`} />
+          <InfoRow label="Frames / Callback" value={String(STREAM_CONFIG.framesPerCallback)} />
+          {preSkip !== null && <InfoRow label="Encoder Pre-Skip" value={`${preSkip} samples`} />}
         </View>
 
         <View style={styles.section}>
@@ -89,6 +130,7 @@ export default function App() {
           <Button
             title={isRecording ? 'Stop Recording' : 'Start Recording'}
             onPress={isRecording ? stopRecording : startRecording}
+            disabled={isBusy}
             color={isRecording ? '#ff3b30' : '#007aff'}
           />
         </View>
@@ -96,12 +138,12 @@ export default function App() {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Statistics</Text>
           <InfoRow label="Status" value={isRecording ? 'Recording' : 'Stopped'} />
-          <InfoRow label="Packets Received" value={packetCount.toString()} />
+          <InfoRow label="Opus Frames" value={frameCount.toString()} />
           <InfoRow label="Total Bytes" value={`${totalBytes.toLocaleString()} bytes`} />
-          {totalBytes > 0 && (
+          {frameCount > 0 && (
             <InfoRow
-              label="Avg Packet Size"
-              value={`${Math.round(totalBytes / packetCount)} bytes`}
+              label="Avg Frame Size"
+              value={`${Math.round(totalBytes / frameCount)} bytes`}
             />
           )}
         </View>
@@ -112,15 +154,6 @@ export default function App() {
             <Text style={styles.errorText}>{error}</Text>
           </View>
         )}
-
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>About DRED</Text>
-          <Text style={styles.infoText}>
-            Deep Redundancy (DRED) is an Opus 1.6.1 feature that embeds packet loss recovery data
-            in padding. This example encodes live audio with 100ms of DRED recovery, allowing
-            the decoder to reconstruct lost packets for improved quality on lossy networks.
-          </Text>
-        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -195,10 +228,5 @@ const styles = StyleSheet.create({
   errorText: {
     color: '#ff3b30',
     fontSize: 14,
-  },
-  infoText: {
-    fontSize: 14,
-    lineHeight: 20,
-    color: '#666',
   },
 });

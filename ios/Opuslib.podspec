@@ -11,8 +11,7 @@ Pod::Spec.new do |s|
   s.author         = package['author']
   s.homepage       = package['homepage']
   s.platforms      = {
-    :ios => '15.1',
-    :tvos => '15.1'
+    :ios => '15.1'
   }
   s.swift_version  = '5.9'
   s.source         = { git: 'https://github.com/Scdales/opuslib' }
@@ -22,6 +21,10 @@ Pod::Spec.new do |s|
 
   s.prepare_command = <<-CMD
     set -e
+    command -v cmake >/dev/null 2>&1 || {
+      echo "Error: cmake is required to build opuslib. Install it with 'brew install cmake'." >&2
+      exit 1
+    }
     rm -rf opus-build
     for platform in iphoneos iphonesimulator; do
       if [ "$platform" = iphoneos ]; then archs="arm64"; else archs="arm64;x86_64"; fi

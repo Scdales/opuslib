@@ -1,53 +1,57 @@
-import type { AudioConfig } from '../Opuslib.types'
-// Imported here, but `jest.mock` below is hoisted above this import by
-// babel-jest, so the mock is registered before the module loads.
+import type { AudioChunkEvent, AudioConfig } from '../Opuslib.types'
 import Opuslib from '../OpuslibModule'
 
-// Mock the `expo` runtime so the module loads without a real native binary.
-// The factory exposes the underlying mocks via `__` handles for assertions.
 jest.mock('expo', () => {
+  const subscription = { remove: jest.fn() }
   const nativeModule = {
+    getPermissionsAsync: jest.fn().mockResolvedValue({
+      status: 'granted',
+      granted: true,
+      canAskAgain: false,
+      expires: 'never',
+    }),
+    requestPermissionsAsync: jest.fn().mockResolvedValue({
+      status: 'granted',
+      granted: true,
+      canAskAgain: false,
+      expires: 'never',
+    }),
     startStreaming: jest.fn().mockResolvedValue(undefined),
     stopStreaming: jest.fn().mockResolvedValue(undefined),
     pauseStreaming: jest.fn(),
     resumeStreaming: jest.fn(),
+    addListener: jest.fn(() => subscription),
   }
-  const subscription = { remove: jest.fn() }
-  const addListener = jest.fn(() => subscription)
   return {
     NativeModule: class NativeModule {},
     requireNativeModule: jest.fn(() => nativeModule),
-    EventEmitter: jest.fn(() => ({ addListener })),
     __nativeModule: nativeModule,
-    __addListener: addListener,
     __subscription: subscription,
   }
 })
 
 const expoMock = jest.requireMock('expo') as {
   requireNativeModule: jest.Mock
-  EventEmitter: jest.Mock
   __nativeModule: {
+    getPermissionsAsync: jest.Mock
+    requestPermissionsAsync: jest.Mock
     startStreaming: jest.Mock
     stopStreaming: jest.Mock
     pauseStreaming: jest.Mock
     resumeStreaming: jest.Mock
+    addListener: jest.Mock
   }
-  __addListener: jest.Mock
   __subscription: { remove: jest.Mock }
 }
 
-const config: AudioConfig = {
+const validConfig: AudioConfig = {
   sampleRate: 16000,
   channels: 1,
   bitrate: 24000,
   frameSize: 20,
-  packetDuration: 100,
 }
 
 describe('OpuslibModule (native wrapper)', () => {
-  // `clearMocks` resets call records before each test, so re-load the module in
-  // isolation to capture the module-load-time wiring fresh.
   it('loads the native module registered as "Opuslib"', () => {
     jest.isolateModules(() => {
       require('../OpuslibModule')
@@ -55,110 +59,133 @@ describe('OpuslibModule (native wrapper)', () => {
     expect(expoMock.requireNativeModule).toHaveBeenCalledWith('Opuslib')
   })
 
-  it('constructs an EventEmitter bound to the native module', () => {
-    jest.isolateModules(() => {
-      require('../OpuslibModule')
+  describe('permissions', () => {
+    it('delegates getPermissionsAsync to the native module', async () => {
+      const response = await Opuslib.getPermissionsAsync()
+      expect(expoMock.__nativeModule.getPermissionsAsync).toHaveBeenCalledTimes(
+        1,
+      )
+      expect(response.granted).toBe(true)
     })
-    expect(expoMock.EventEmitter).toHaveBeenCalledTimes(1)
-    expect(expoMock.EventEmitter).toHaveBeenCalledWith(expoMock.__nativeModule)
+
+    it('delegates requestPermissionsAsync to the native module', async () => {
+      const response = await Opuslib.requestPermissionsAsync()
+      expect(
+        expoMock.__nativeModule.requestPermissionsAsync,
+      ).toHaveBeenCalledTimes(1)
+      expect(response.status).toBe('granted')
+    })
   })
 
   describe('streaming controls', () => {
-    it('delegates startStreaming with the provided config', async () => {
-      await Opuslib.startStreaming(config)
-      expect(expoMock.__nativeModule.startStreaming).toHaveBeenCalledWith(
-        config,
-      )
+    it('normalizes defaults before calling native startStreaming', async () => {
+      await Opuslib.startStreaming(validConfig)
+      expect(expoMock.__nativeModule.startStreaming).toHaveBeenCalledWith({
+        sampleRate: 16000,
+        channels: 1,
+        bitrate: 24000,
+        frameSize: 20,
+        framesPerCallback: 1,
+        dredDuration: 0,
+      })
     })
 
-    it('returns the native startStreaming promise', async () => {
-      await expect(Opuslib.startStreaming(config)).resolves.toBeUndefined()
+    it('rejects stereo config before invoking native startStreaming', async () => {
+      await expect(
+        Opuslib.startStreaming({ ...validConfig, channels: 2 }),
+      ).rejects.toThrow(RangeError)
+      expect(expoMock.__nativeModule.startStreaming).not.toHaveBeenCalled()
     })
 
-    it('delegates stopStreaming', async () => {
+    it('rejects invalid frameSize before invoking native startStreaming', async () => {
+      await expect(
+        Opuslib.startStreaming({ ...validConfig, frameSize: 15 }),
+      ).rejects.toThrow(RangeError)
+      expect(expoMock.__nativeModule.startStreaming).not.toHaveBeenCalled()
+    })
+
+    it('delegates stopStreaming, pauseStreaming, and resumeStreaming', async () => {
       await Opuslib.stopStreaming()
-      expect(expoMock.__nativeModule.stopStreaming).toHaveBeenCalledTimes(1)
-    })
-
-    it('delegates pauseStreaming', () => {
       Opuslib.pauseStreaming()
-      expect(expoMock.__nativeModule.pauseStreaming).toHaveBeenCalledTimes(1)
-    })
-
-    it('delegates resumeStreaming', () => {
       Opuslib.resumeStreaming()
+      expect(expoMock.__nativeModule.stopStreaming).toHaveBeenCalledTimes(1)
+      expect(expoMock.__nativeModule.pauseStreaming).toHaveBeenCalledTimes(1)
       expect(expoMock.__nativeModule.resumeStreaming).toHaveBeenCalledTimes(1)
     })
 
     it('propagates native rejections from startStreaming', async () => {
-      const failure = new Error('mic permission denied')
-      expoMock.__nativeModule.startStreaming.mockRejectedValueOnce(failure)
-      await expect(Opuslib.startStreaming(config)).rejects.toThrow(
+      expoMock.__nativeModule.startStreaming.mockRejectedValueOnce(
+        new Error('mic permission denied'),
+      )
+      await expect(Opuslib.startStreaming(validConfig)).rejects.toThrow(
         'mic permission denied',
       )
     })
   })
 
   describe('event subscriptions', () => {
-    it('routes addListener to the emitter with the event name and listener', () => {
-      const listener = jest.fn()
-      const sub = Opuslib.addListener('audioChunk', listener)
-      expect(expoMock.__addListener).toHaveBeenCalledWith(
-        'audioChunk',
-        listener,
-      )
+    it('normalizes ArrayBuffer audioChunk payloads to Uint8Array before delivering', () => {
+      const received: AudioChunkEvent[] = []
+      const sub = Opuslib.addListener('audioChunk', (event) => {
+        received.push(event)
+      })
+
       expect(sub).toBe(expoMock.__subscription)
+      expect(expoMock.__nativeModule.addListener).toHaveBeenCalledWith(
+        'audioChunk',
+        expect.any(Function),
+      )
+
+      const nativeCallback = expoMock.__nativeModule.addListener.mock
+        .calls[0][1] as (raw: unknown) => void
+      const buf = new Uint8Array([0x78, 0x9a]).buffer
+      nativeCallback({
+        data: buf,
+        frames: [{ data: buf }],
+        timestamp: 1234,
+        sequenceNumber: 0,
+        duration: 20,
+        frameCount: 1,
+      })
+
+      expect(received).toHaveLength(1)
+      expect(received[0].data).toBeInstanceOf(Uint8Array)
+      expect(Array.from(received[0].data)).toEqual([0x78, 0x9a])
+      expect(received[0].frames[0].data).toBeInstanceOf(Uint8Array)
     })
 
-    it('supports the amplitude and error events through addListener', () => {
+    it('routes amplitude, audioStarted, audioEnd, and error listeners through both unified and dedicated helpers', () => {
       const amplitude = jest.fn()
+      const started = jest.fn()
+      const ended = jest.fn()
       const error = jest.fn()
+
       Opuslib.addListener('amplitude', amplitude)
+      Opuslib.addListener('audioStarted', started)
+      Opuslib.addListener('audioEnd', ended)
       Opuslib.addListener('error', error)
-      expect(expoMock.__addListener).toHaveBeenCalledWith(
+      Opuslib.addAmplitudeListener(amplitude)
+      Opuslib.addAudioStartedListener(started)
+      Opuslib.addAudioEndListener(ended)
+      Opuslib.addErrorListener(error)
+
+      expect(expoMock.__nativeModule.addListener).toHaveBeenCalledTimes(8)
+      expect(expoMock.__nativeModule.addListener).toHaveBeenCalledWith(
         'amplitude',
         amplitude,
       )
-      expect(expoMock.__addListener).toHaveBeenCalledWith('error', error)
-    })
-
-    it('maps addAmplitudeListener to the "amplitude" event', () => {
-      const listener = jest.fn()
-      Opuslib.addAmplitudeListener(listener)
-      expect(expoMock.__addListener).toHaveBeenCalledWith('amplitude', listener)
-    })
-
-    it('maps addErrorListener to the "error" event', () => {
-      const listener = jest.fn()
-      Opuslib.addErrorListener(listener)
-      expect(expoMock.__addListener).toHaveBeenCalledWith('error', listener)
-    })
-
-    it('supports the audioStarted and audioEnd lifecycle events through addListener', () => {
-      const started = jest.fn()
-      const ended = jest.fn()
-      Opuslib.addListener('audioStarted', started)
-      Opuslib.addListener('audioEnd', ended)
-      expect(expoMock.__addListener).toHaveBeenCalledWith(
+      expect(expoMock.__nativeModule.addListener).toHaveBeenCalledWith(
         'audioStarted',
         started,
       )
-      expect(expoMock.__addListener).toHaveBeenCalledWith('audioEnd', ended)
-    })
-
-    it('maps addAudioStartedListener to the "audioStarted" event', () => {
-      const listener = jest.fn()
-      Opuslib.addAudioStartedListener(listener)
-      expect(expoMock.__addListener).toHaveBeenCalledWith(
-        'audioStarted',
-        listener,
+      expect(expoMock.__nativeModule.addListener).toHaveBeenCalledWith(
+        'audioEnd',
+        ended,
       )
-    })
-
-    it('maps addAudioEndListener to the "audioEnd" event', () => {
-      const listener = jest.fn()
-      Opuslib.addAudioEndListener(listener)
-      expect(expoMock.__addListener).toHaveBeenCalledWith('audioEnd', listener)
+      expect(expoMock.__nativeModule.addListener).toHaveBeenCalledWith(
+        'error',
+        error,
+      )
     })
 
     it('returns a subscription whose remove() is callable', () => {
