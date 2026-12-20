@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  js:
+    name: JS Lint, Build, Test & Pack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+      - run: npm run prepare
+      - run: npm run lint
+      - run: npm test
+        env:
+          CI: true
+      - run: node scripts/check-tarball.mjs --skip-prepare
+      - name: Smoke-test Expo config plugin entry point
+        run: |
+          node -e "const p = require('./app.plugin.js'); const fn = p.default || p; if (typeof fn !== 'function') process.exit(1); const cfg = fn({ name: 'ci', slug: 'ci' }); if (!cfg.mods?.ios || !cfg.mods?.android) process.exit(1);"
+
+      - name: Typecheck example app
+        working-directory: example
+        run: |
+          npm ci
+          npx tsc --noEmit
+
+  native-codec-and-android:
+    name: Native Opus Codec & Android JNI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build vendored Opus and run C codec tests
+        run: |
+          cmake -S opus-1.6.1 -B /tmp/opus-host-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOPUS_DRED=OFF \
+            -DOPUS_BUILD_SHARED_LIBRARY=OFF \
+            -DOPUS_BUILD_TESTING=OFF \
+            -DOPUS_BUILD_PROGRAMS=OFF
+          cmake --build /tmp/opus-host-build --target opus -j "$(nproc)"
+          cc -O2 -DNDEBUG -Wall -Wextra -I opus-1.6.1/include scripts/test-native-opus.c /tmp/opus-host-build/libopus.a -lm -o /tmp/test-native-opus
+          /tmp/test-native-opus
+
+      - name: Build Android JNI libraries and check 16 KB alignment
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ ! -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
+            SDK_NDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk"
+            if [ -d "$SDK_NDK_ROOT" ]; then
+              NDK_DIR="$(find "$SDK_NDK_ROOT" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+            fi
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
+            echo "Android NDK not found" >&2
+            exit 1
+          fi
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cmake -S android/src/main/cpp -B "/tmp/android-$abi" \
+              -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$abi" \
+              -DANDROID_PLATFORM=android-24 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DOPUS_DRED=OFF \
+              -DOPUS_BUILD_SHARED_LIBRARY=OFF \
+              -DOPUS_BUILD_TESTING=OFF \
+              -DOPUS_BUILD_PROGRAMS=OFF
+            cmake --build "/tmp/android-$abi" --target opuslib-jni -j "$(nproc)"
+          done
+          python3 scripts/check-android-jni-alignment.py \
+            /tmp/android-arm64-v8a/libopuslib-jni.so \
+            /tmp/android-x86_64/libopuslib-jni.so
+
+  ios-native:
+    name: iOS XCFramework & Native Syntax
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Opus XCFramework via podspec prepare_command
+        working-directory: ios
+        run: |
+          ruby -e '
+            spec = File.read("Opuslib.podspec")
+            cmd = spec[/s\.prepare_command\s*=\s*<<[~-]CMD\n(.*?)\n[ \t]*CMD[ \t]*$/m, 1]
+            abort("prepare_command not found") unless cmd
+            exec("bash", "-euo", "pipefail", "-c", cmd)
+          '
+          test -f opus-build/Opus.xcframework/ios-arm64/libopus.a
+          test -f opus-build/Opus.xcframework/ios-arm64_x86_64-simulator/libopus.a
+
+      - name: Verify iOS Objective-C and Swift syntax
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          clang -fsyntax-only -x objective-c -isysroot "$SDK" -target arm64-apple-ios15.1 -I opus-1.6.1/include -I ios ios/OpusCtlHelpers.m
+          swiftc -parse -target arm64-apple-ios15.1 -sdk "$SDK" ios/OpuslibModule.swift ios/AudioEngineManager.swift ios/AudioProcessor.swift ios/OpusEncoder.swift

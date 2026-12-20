@@ -1,15 +1,40 @@
 {
   "name": "opuslib",
   "version": "0.2.1",
-  "description": "Opuslib wrapper",
+  "description": "Stream microphone audio as raw Opus packets in Expo and React Native on iOS and Android.",
   "main": "build/index.js",
   "types": "build/index.d.ts",
+  "files": [
+    "app.plugin.js",
+    "expo-module.config.json",
+    "build",
+    "plugin/build",
+    "src",
+    "!src/__tests__",
+    "!src/__mocks__",
+    "ios",
+    "!ios/opus-build",
+    "android",
+    "!android/build",
+    "!android/.cxx",
+    "!android/.gradle",
+    "!android/local.properties",
+    "!android/src/test",
+    "!android/src/androidTest",
+    "opus-1.6.1",
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "build": "expo-module build",
-    "clean": "expo-module clean",
-    "lint": "oxlint --config oxlint.config.mjs --deny-warnings src",
+    "build": "expo-module tsc && expo-module tsc -p plugin/tsconfig.json",
+    "clean": "expo-module clean && expo-module clean plugin",
+    "lint": "oxlint --config oxlint.config.mjs --deny-warnings src plugin/src",
     "test": "expo-module test",
-    "prepare": "expo-module prepublishOnly",
+    "test:tarball": "node scripts/check-tarball.mjs",
+    "prepare": "expo-module clean plugin && expo-module prepublishOnly",
     "expo-module": "expo-module",
     "open:ios": "xed example/ios",
     "open:android": "open -a \"Android Studio\" example/android"
@@ -47,8 +72,8 @@
     "typescript": "^7.0.2"
   },
   "peerDependencies": {
-    "expo": "*",
-    "react": "*",
-    "react-native": "*"
+    "expo": ">=54.0.0",
+    "react": ">=18.0.0",
+    "react-native": ">=0.76.0"
   }
 }

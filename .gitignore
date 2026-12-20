@@ -4,6 +4,8 @@ node_modules/
 
 # Build outputs
 build/
+plugin/build/
+*.tsbuildinfo
 *.log
 *.tgz
 
