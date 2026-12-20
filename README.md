@@ -4,9 +4,12 @@
 
 Real-time audio capture and encoding using the latest Opus 1.6.1 codec, built from source with full native integration for iOS and Android.
 
+[![CI](https://github.com/Scdales/opuslib/actions/workflows/ci.yml/badge.svg)](https://github.com/Scdales/opuslib/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/opuslib.svg)](https://www.npmjs.com/package/opuslib)
 [![npm downloads](https://img.shields.io/npm/dm/opuslib.svg)](https://www.npmjs.com/package/opuslib)
 [![License: MIT](https://img.shields.io/npm/l/opuslib.svg)](https://opensource.org/licenses/MIT)
+
+> **Requires an Expo Development Build (or bare React Native).** Because `opuslib` compiles native C/Swift/Kotlin code, it does not run in Expo Go.
 
 ---
 ## Story
@@ -58,6 +61,31 @@ pnpm add opuslib
 
 ```bash
 npx expo install opuslib
+```
+
+Add the config plugin to `app.json` (or `app.config.ts`) so `expo prebuild` configures microphone permissions on iOS and Android:
+
+```json
+{
+  "expo": {
+    "plugins": [
+      [
+        "opuslib",
+        {
+          "microphonePermission": "Allow $(PRODUCT_NAME) to access your microphone.",
+          "recordAudioAndroid": true
+        }
+      ]
+    ]
+  }
+}
+```
+
+Set `microphonePermission: false` to skip modifying `Info.plist`, or `recordAudioAndroid: false` to block `android.permission.RECORD_AUDIO` from being merged into the Android manifest.
+
+Then rebuild your native projects:
+
+```bash
 npx expo prebuild
 ```
 
@@ -75,54 +103,56 @@ cd ios && pod install && cd ..
 ## Quick Start
 
 ```typescript
-import Opuslib from 'opuslib';
-import { Platform, PermissionsAndroid } from 'react-native';
+import Opuslib, { type Subscription } from 'opuslib';
 
-// Request microphone permission (Android)
-async function requestPermission() {
-  if (Platform.OS === 'android') {
-    const granted = await PermissionsAndroid.request(
-      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
-    );
-    return granted === PermissionsAndroid.RESULTS.GRANTED;
-  }
-  return true; // iOS handles permissions automatically
+let subscriptions: Subscription[] = [];
+
+function cleanup() {
+  for (const sub of subscriptions) sub.remove();
+  subscriptions = [];
 }
 
-// Start recording and encoding
 async function startRecording() {
-  // Request permission
-  const hasPermission = await requestPermission();
-  if (!hasPermission) {
+  const permission = await Opuslib.requestPermissionsAsync();
+  if (!permission.granted) {
     console.error('Microphone permission denied');
     return;
   }
 
-  // Listen for encoded audio chunks
-  const subscription = Opuslib.addListener('audioChunk', (event) => {
-    const { data, timestamp, sequenceNumber } = event;
-    console.log(`Received ${data.byteLength} bytes of Opus audio`);
+  cleanup();
 
-    // Send to your backend, save to file, etc.
-    // data is an ArrayBuffer containing raw Opus packets (not packets you can write to an ogg)
-  });
+  subscriptions = [
+    Opuslib.addListener('audioChunk', (event) => {
+      for (const frame of event.frames) {
+        // frame.data is a Uint8Array containing one independent raw Opus packet
+        console.log(`Received ${frame.data.byteLength} bytes of Opus audio`);
+      }
+    }),
+    Opuslib.addAudioEndListener((event) => {
+      console.log(`Ended: ${event.totalFrames} frames in ${event.totalDuration}ms`);
+      cleanup();
+    }),
+    Opuslib.addErrorListener((event) => {
+      console.error(`Error [${event.code}]: ${event.message}`);
+    }),
+  ];
 
-  // Start streaming
-  await Opuslib.startStreaming({
-    sampleRate: 16000,      // 16 kHz
-    channels: 1,            // Mono
-    bitrate: 24000,         // 24 kbps
-    frameSize: 20,          // 20ms frames
-    packetDuration: 100,    // 100ms packets (5 frames)
-  });
-
-  console.log('Recording started!');
+  try {
+    await Opuslib.startStreaming({
+      sampleRate: 16000,
+      channels: 1,
+      bitrate: 24000,
+      frameSize: 20,
+      framesPerCallback: 5,
+    });
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
-// Stop recording
 async function stopRecording() {
   await Opuslib.stopStreaming();
-  console.log('Recording stopped');
 }
 ```
 
@@ -132,6 +162,21 @@ async function stopRecording() {
 
 ### Methods
 
+#### `getPermissionsAsync(): Promise<PermissionResponse>` / `requestPermissionsAsync(): Promise<PermissionResponse>`
+
+Check or request microphone permission on both iOS and Android.
+
+```typescript
+interface PermissionResponse {
+  status: 'granted' | 'denied' | 'undetermined';
+  granted: boolean;
+  canAskAgain: boolean;
+  expires: 'never' | number;
+}
+```
+
+---
+
 #### `startStreaming(config: AudioConfig): Promise<void>`
 
 Start audio capture and Opus encoding.
@@ -139,13 +184,13 @@ Start audio capture and Opus encoding.
 **Parameters:**
 ```typescript
 interface AudioConfig {
-  sampleRate: number;               // Sample rate in Hz (8000, 16000, 24000, 48000)
-  channels: number;                 // Number of channels (1 = mono, 2 = stereo)
-  bitrate: number;                  // Target bitrate in bits/second (e.g., 24000)
+  sampleRate: number;               // Sample rate in Hz (8000, 12000, 16000, 24000, 48000)
+  channels: number;                 // Number of channels (1 = mono; stereo is not yet supported)
+  bitrate: number;                  // Target bitrate in bits/second (500-512000, e.g. 24000)
   frameSize: number;                // Frame duration in ms (2.5, 5, 10, 20, 40, 60)
-  packetDuration: number;           // Packet duration in ms (multiple of frameSize)
-  framesPerCallback?: number;       // Opus frames batched per audioChunk event (default: 1)
-  dredDuration?: number;            // Reserved for future DRED support (default: 0)
+  packetDuration?: number;          // Deprecated: use framesPerCallback instead
+  framesPerCallback?: number;       // Opus frames batched per audioChunk event (1-1000, default: 1)
+  dredDuration?: number;            // Reserved for future DRED support (0-1000, default: 0; DRED is currently disabled)
   enableAmplitudeEvents?: boolean;  // Enable amplitude monitoring (default: false)
   amplitudeEventInterval?: number;  // Amplitude update interval in ms (default: 16)
   enableAudioLevel?: boolean;       // Per-frame audio level (0.0-1.0) on each OpusFrame (default: false)
@@ -158,23 +203,20 @@ interface AudioConfig {
 }
 ```
 
-> **Backward compatibility:** `framesPerCallback`, `enableAudioLevel`, and
-> `iosAudioSession` are all optional. Omitting them preserves the previous
-> behavior (one Opus packet per `audioChunk`, no level metering, default iOS
-> recording session).
+> **Backward compatibility:** `packetDuration` remains accepted as an optional field. `framesPerCallback`, `enableAudioLevel`, and `iosAudioSession` are optional.
 
 **Recommended Settings for Speech:**
 ```typescript
 {
   sampleRate: 16000,     // 16 kHz - optimal for speech
-  channels: 1,           // Mono - sufficient for voice
-  bitrate: 24000,        // 24 kbps - excellent quality
+  channels: 1,           // Mono
+  bitrate: 24000,        // 24 kbps - clear speech quality
   frameSize: 20,         // 20ms - standard for real-time
-  packetDuration: 100,   // 100ms - good balance of latency/efficiency
+  framesPerCallback: 5,  // 5 independent 20ms packets per callback
 }
 ```
 
-**Throws:** Error if already streaming or if microphone permission denied
+**Throws:** `RangeError` for invalid config, or native coded error (`ALREADY_STREAMING`, `PERMISSION_DENIED`, `INVALID_AUDIO_CONFIG`, `AUDIO_CAPTURE_ERROR`, `OPUS_ENCODING_ERROR`).
 
 ---
 
@@ -204,7 +246,7 @@ Emitted when an encoded Opus packet is ready.
 
 ```typescript
 Opuslib.addListener('audioChunk', (event: AudioChunkEvent) => {
-  // event.data: ArrayBuffer - First frame's Opus packet (back-compat; = frames[0].data)
+  // event.data: Uint8Array - First frame's Opus packet (back-compat; = frames[0].data)
   // event.frames: OpusFrame[] - Independent Opus packets (one per encoded frame)
   // event.timestamp: number - Capture timestamp in milliseconds
   // event.sequenceNumber: number - Event sequence number (starts at 0)
@@ -222,12 +264,12 @@ Opuslib.addListener('audioChunk', (event: AudioChunkEvent) => {
 **Event Data:**
 ```typescript
 interface OpusFrame {
-  data: ArrayBuffer;         // Independent Opus packet (one opus_encode() output, own TOC byte)
+  data: Uint8Array;          // Independent Opus packet (one opus_encode() output, own TOC byte)
   audioLevel?: number;       // Per-frame level 0.0-1.0 (only when enableAudioLevel is true)
 }
 
 interface AudioChunkEvent {
-  data: ArrayBuffer;         // First frame's packet — kept for backward compatibility (= frames[0].data)
+  data: Uint8Array;          // First frame's packet, kept for backward compatibility (= frames[0].data)
   frames: OpusFrame[];       // Independent Opus packets (single entry unless framesPerCallback > 1)
   timestamp: number;         // Milliseconds since epoch
   sequenceNumber: number;    // Incrementing event counter
@@ -276,7 +318,7 @@ flushed (the trailing partial frame is padded with silence so no audio is lost).
 
 ```typescript
 Opuslib.addAudioEndListener((event: AudioEndEvent) => {
-  console.log(`Ended: ${event.totalDuration}ms, ${event.totalPackets} packets`);
+  console.log(`Ended: ${event.totalDuration}ms, ${event.totalFrames} frames`);
 });
 // or: Opuslib.addListener('audioEnd', (event) => { ... })
 ```
@@ -286,7 +328,9 @@ Opuslib.addAudioEndListener((event: AudioEndEvent) => {
 interface AudioEndEvent {
   timestamp: number;       // Milliseconds since epoch
   totalDuration: number;   // Total session duration in milliseconds
-  totalPackets: number;    // Total audioChunk events emitted during the session
+  totalPackets: number;    // Deprecated alias for totalCallbacks
+  totalFrames: number;     // Total Opus frames encoded and emitted during the session
+  totalCallbacks: number;  // Total audioChunk callbacks emitted during the session
 }
 ```
 
@@ -328,7 +372,7 @@ Opuslib.addErrorListener((event: ErrorEvent) => {
 **Event Data:**
 ```typescript
 interface ErrorEvent {
-  code: string;      // Error code (e.g., "AUDIO_RECORD_ERROR")
+  code: string;      // Error code (e.g., "AUDIO_CAPTURE_ERROR", "OPUS_ENCODING_ERROR")
   message: string;   // Human-readable error message
 }
 ```
@@ -343,7 +387,7 @@ interface ErrorEvent {
 - **Audio Session:** Defaults to the `record` category with `measurement` mode (pure recording, system audio processing disabled). Override it per-session with the optional `iosAudioSession` config — e.g. for simultaneous playback or Bluetooth/speaker routing:
   ```typescript
   await Opuslib.startStreaming({
-    sampleRate: 24000, channels: 1, bitrate: 24000, frameSize: 20, packetDuration: 100,
+    sampleRate: 24000, channels: 1, bitrate: 24000, frameSize: 20, framesPerCallback: 5,
     iosAudioSession: {
       category: 'playAndRecord',           // record + play at the same time
       mode: 'default',                     // enable AGC / echo cancellation
@@ -389,29 +433,28 @@ interface ErrorEvent {
 ### Android
 
 - **Minimum SDK:** API 24 (Android 7.0)
-- **Permissions:** Automatically added to manifest, request at runtime:
+- **Permissions:** Automatically added to manifest via library manifest merge (and Expo config plugin). Request at runtime:
   ```typescript
-  import { PermissionsAndroid } from 'react-native';
+  import Opuslib from 'opuslib';
 
-  const granted = await PermissionsAndroid.request(
-    PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
-  );
+  const { granted } = await Opuslib.requestPermissionsAsync();
   ```
 
 ---
 
-## Performance
+## Platform Support & Capabilities
 
-Benchmarks on iPhone 14 Pro and Pixel 7:
+| Capability | iOS | Android | Web |
+| --- | --- | --- | --- |
+| Live mono microphone capture (`channels: 1`) | Supported | Supported | Not supported |
+| Sample rates (`8`, `12`, `16`, `24`, `48` kHz) | Supported | Supported | Not supported |
+| Frame sizes (`2.5`, `5`, `10`, `20`, `40`, `60` ms) | Supported | Supported | Not supported |
+| Frame batching (`framesPerCallback`) | Supported | Supported | Not supported |
+| Per-frame `audioLevel` & `amplitude` events | Supported | Supported | Not supported |
+| Stereo capture (`channels: 2`) | Rejected | Rejected | Not supported |
+| DRED packet recovery (`dredDuration`) | Disabled (`-DOPUS_DRED=OFF`) | Disabled (`-DOPUS_DRED=OFF`) | Not supported |
 
-| Metric | iOS | Android |
-|--------|-----|---------|
-| Encoding Latency | <2ms per 20ms frame | <3ms per 20ms frame |
-| CPU Usage | ~2% (single core) | ~3% (single core) |
-| Memory Usage | ~5MB | ~8MB |
-| Battery Impact | Minimal | Minimal |
-
-*Note: Performance may vary based on device and configuration*
+**Minimum requirements:** Expo SDK 54+ (Expo SDK 56+ requires iOS 16.4+), React Native 0.76+, iOS 15.1+, Android API 24+.
 
 ---
 
@@ -438,13 +481,9 @@ Add `NSMicrophoneUsageDescription` to your `Info.plist` or `app.json`:
 Request permission at runtime:
 
 ```typescript
-import { PermissionsAndroid, Platform } from 'react-native';
+import Opuslib from 'opuslib';
 
-if (Platform.OS === 'android') {
-  await PermissionsAndroid.request(
-    PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
-  );
-}
+const { granted } = await Opuslib.requestPermissionsAsync();
 ```
 
 ### Build Errors on iOS
@@ -514,8 +553,8 @@ The module compiles Opus 1.6.1 from source with the following CMake flags:
 -DOPUS_BUILD_PROGRAMS=OFF          # No CLI tools
 ```
 
-**iOS:** Built as universal binary (arm64 + x86_64) for device and simulator
-**Android:** Built for arm64-v8a, armeabi-v7a, and x86_64
+**iOS:** Built as `Opus.xcframework` (`iphoneos` arm64 + `iphonesimulator` arm64/x86_64). Requires `cmake` on the build host (`brew install cmake`).
+**Android:** Built for `arm64-v8a`, `armeabi-v7a`, and `x86_64` with 16 KB ELF LOAD alignment.
 
 ---
 
@@ -552,7 +591,9 @@ npm test
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) file for details
+MIT License. See [LICENSE](LICENSE) for details.
+
+This package vendors the official [Opus 1.6.1](https://opus-codec.org/) C source tree under `opus-1.6.1/`, which is licensed under the BSD-3-Clause license. See [opus-1.6.1/COPYING](opus-1.6.1/COPYING) for full copyright and patent grant notices.
 
 ---
 

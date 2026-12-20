@@ -69,9 +69,10 @@ npx expo run:android # Test on Android
 ### Building the Module
 
 ```bash
-npm run build        # Build TypeScript
-npm run clean        # Clean build artifacts
+npm run prepare      # Clean and build TypeScript to build/
 npm run lint         # Run oxlint
+CI=true npm test     # Run Jest unit tests
+npm run test:tarball # Verify published npm tarball contents
 ```
 
 ### Testing Changes
@@ -112,14 +113,20 @@ rm -rf .cxx build
 
 ```
 opuslib/
-├── src/               # TypeScript source
-├── ios/               # iOS native module
-│   ├── Opuslib.swift  # Main Swift implementation
-│   └── OpusCWrapper.m # Objective-C wrapper for Opus CTL
-├── android/           # Android native module
-│   └── src/main/      # Kotlin/Java source
-├── opus-1.6.1/        # Vendored Opus 1.6.1 source
-└── example/           # Example React Native app
+├── app.plugin.js               # Expo config plugin entry point
+├── plugin/src/                 # Expo config plugin TypeScript source
+├── src/                        # TypeScript source, validation, Jest tests
+├── ios/                        # iOS native module
+│   ├── OpuslibModule.swift     # Expo module entry point
+│   ├── AudioEngineManager.swift# AVAudioEngine capture + interruption handling
+│   ├── AudioProcessor.swift    # Serial encoding queue, batching, levels
+│   ├── OpusEncoder.swift       # Swift wrapper over libopus
+│   └── OpusCtlHelpers.{h,m}    # Objective-C wrapper for variadic opus_encoder_ctl
+├── android/                    # Android native module
+│   └── src/main/               # Kotlin module + C++/JNI wrapper
+├── opus-1.6.1/                 # Vendored Opus 1.6.1 source
+├── scripts/                    # Native codec test, JNI alignment, tarball checks
+└── example/                    # Example Expo app
 ```
 
 ## Coding Standards
@@ -191,8 +198,8 @@ Update documentation when you make changes:
 
 Maintainers handle releases:
 
-1. Update version in `package.json`
-2. Update CHANGELOG (if we add one)
+1. Update version in `package.json` and `android/build.gradle`
+2. Update `CHANGELOG.md`
 3. Create git tag: `git tag v0.x.x`
 4. Push tag: `git push --tags`
 5. Publish to npm: `npm publish`

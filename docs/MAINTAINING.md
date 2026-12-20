@@ -16,7 +16,8 @@ dependency on a system Opus library — the consuming app builds Opus as a stati
 library as part of its native build.
 
 - **iOS:** the CocoaPods `prepare_command` in `ios/Opuslib.podspec` runs CMake
-  against `opus-1.6.1/`, builds `libopus.a` into `ios/opus-build/`, and links it
+  against `opus-1.6.1/`, builds `Opus.xcframework` (`iphoneos` arm64 +
+  `iphonesimulator` arm64/x86_64) into `ios/opus-build/`, and links it
   statically. Audio is captured with `AVAudioEngine` at 48 kHz and resampled.
 - **Android:** `android/build.gradle` drives a CMake build
   (`android/src/main/cpp/CMakeLists.txt`) that compiles Opus via the NDK for
@@ -26,10 +27,11 @@ library as part of its native build.
   (`src/OpuslibModule.ts`) plus shared types (`src/Opuslib.types.ts`). The web
   target is a stub.
 
-The API surface is intentionally small: `startStreaming(config)`,
-`stopStreaming()`, `pauseStreaming()`, `resumeStreaming()`, and three event
-streams — `audioChunk` (raw Opus packets), `amplitude` (RMS/peak for
-visualization), and `error`.
+The API surface is intentionally small: `getPermissionsAsync()`,
+`requestPermissionsAsync()`, `startStreaming(config)`, `stopStreaming()`,
+`pauseStreaming()`, `resumeStreaming()`, and five event streams: `audioChunk`
+(raw Opus packets), `audioStarted`, `audioEnd`, `amplitude` (RMS/peak for
+visualization), and `error`. An Expo config plugin lives in `app.plugin.js` / `plugin/src/withOpuslib.ts`.
 
 > **DRED note:** the types and docs reference Deep Redundancy (DRED), but it is
 > currently **disabled** in both native builds (`-DOPUS_DRED=OFF`). The
@@ -40,13 +42,18 @@ visualization), and `error`.
 
 ```
 opuslib/
+├── app.plugin.js         # Expo config plugin entry point (published)
+├── plugin/               # Expo config plugin source + plugin/build/ output
 ├── src/                  # TypeScript: public API + types (published as build/)
 ├── ios/                  # Swift module, Obj-C CTL helpers, podspec (source build)
 ├── android/              # Kotlin module + C++/JNI wrapper, CMake, gradle
-├── opus-1.6.1/             # Vendored Opus 1.6 source — compiled per platform
+├── opus-1.6.1/           # Vendored Opus 1.6.1 source, compiled per platform
 ├── example/              # Local Expo app for manual testing (NOT published)
 ├── build/                # Compiled TS output (generated; published, gitignored)
+├── scripts/              # Native codec tests, JNI alignment & tarball checks (NOT published)
+├── .github/              # CI workflow and issue/PR templates (NOT published)
 ├── README.md             # User-facing documentation (published)
+├── CHANGELOG.md          # Release history (published)
 ├── CONTRIBUTING.md       # Contributor guide (published)
 ├── CODE_OF_CONDUCT.md    # (published)
 └── docs/                 # Internal maintainer docs (NOT published)
@@ -55,12 +62,13 @@ opuslib/
 ## Toolchain
 
 - **Node:** pinned in `.nvmrc`. Run `nvm use` first.
-- **Build scripts:** all driven by `expo-module-scripts` via `package.json`:
-  - `npm run build` — compile TypeScript to `build/`
-  - `npm run clean` — remove build artifacts
+- **Build scripts:** driven via `package.json` and `expo-module-scripts`:
+  - `npm run build`: compile TypeScript to `build/` and `plugin/build/` (non-watch)
+  - `npm run clean`: remove `build/` and `plugin/build/`
   - `npm run lint`: oxlint (config in `oxlint.config.mjs`), fails on warnings
-  - `npm test` — Jest via expo-module (no test suite exists yet)
-  - `npm run prepare`: cleans and rebuilds `build/`. npm runs it on `npm install`, `npm pack`, `npm publish` and git installs.
+  - `CI=true npm test`: Jest unit suite covering wrapper, validation, web stub, and Expo config plugin
+  - `npm run test:tarball`: verify `npm pack --dry-run --json` against required/forbidden lists
+  - `npm run prepare`: cleans `build/` and `plugin/build/` and rebuilds both. npm runs it on `npm install`, `npm pack`, `npm publish` and git installs.
 - **iOS native:** Xcode 15+, CMake (for the Opus source build), CocoaPods.
 - **Android native:** Android Studio, NDK, CMake 3.22.1 (per `build.gradle`).
 
@@ -95,11 +103,11 @@ under the `jest-expo/ios` preset (native platform resolution) with `expo`
 mocked, so no native binary or device is required; config lives in
 `jest.config.js` + `babel.config.js`.
 
-The native encoders (Swift/Kotlin/C) cannot run under Jest, so **manual
-verification on both physical iOS and Android devices remains the release gate
-for native changes** — check capture starts, `audioChunk` packets arrive with
-incrementing `sequenceNumber`, pause/resume work, and permission-denied paths
-emit an `error` event rather than crashing.
+`scripts/test-native-opus.c` compiles against the vendored `opus-1.6.1/` source
+on a host runner in CI to verify encode/decode roundtrips, lookahead, and invalid
+argument rejection across all supported mono sample rates and frame sizes.
+On-device capture still requires manual verification on physical iOS and Android
+devices as the release gate for capture changes.
 
 For Android linker changes, build `opuslib-jni` with the app's supported NDK
 for `arm64-v8a` and `x86_64`. Then run
@@ -112,20 +120,20 @@ that its generated APKs are zip-aligned.
 
 ## What gets published vs. what doesn't
 
-`.npmignore` controls the npm tarball. The published package deliberately
-**includes** the vendored `opus-1.6.1/` source (the build depends on it) along
-with `src/`, `build/`, `ios/`, `android/`, the podspec, and user-facing docs.
+`package.json` defines an explicit `files` allowlist (with `.npmignore` as
+defense-in-depth). The published package deliberately **includes** the vendored
+`opus-1.6.1/` source (the build depends on it) along with `app.plugin.js`,
+`expo-module.config.json`, `plugin/build/`, `src/` (excluding
+`__tests__`/`__mocks__`), `build/`, `ios/` (excluding `ios/opus-build/`),
+`android/` (excluding build/gradle/test dirs), and user-facing docs.
 
 It deliberately **excludes**:
 
-- `example/` — the local test app
-- `docs/` — internal/maintainer material
-- all top-level hidden directories (`/.*/`), tarballs, test dirs, babel config
-- maintainer-only native artifact checks in `scripts/`
+- `example/`, `docs/`, `scripts/`, `.github/`
+- local native build artifacts (`ios/opus-build/`, `android/.cxx/`, `android/build/`)
+- dev config dotfiles and internal files (`ROADMAP.md`, `CLAUDE.md`, `SECURITY.md`, test files)
 
-Always run `npm pack --dry-run` before publishing and read the file list. The
-vendored Opus tree is large; confirm nothing unexpected (or anything from the
-"excluded" list) leaked in.
+Always run `npm run test:tarball` before publishing to audit the tarball contents.
 
 ## Versioning & release
 
@@ -137,18 +145,18 @@ cutting a release.
 ```bash
 nvm use
 npm run lint
-npm run build
-npm pack --dry-run          # audit the tarball contents
+npm run prepare
+CI=true npm test
+npm run test:tarball
 
-# bump version in package.json (and android/build.gradle if releasing native)
+# bump version in package.json and android/build.gradle, update CHANGELOG.md
 git tag v0.x.x
 git push --tags
 npm publish                 # prepare runs automatically
 ```
 
-Consider adding a `CHANGELOG.md` (referenced as a TODO in `CONTRIBUTING.md`) and
-keeping `android/build.gradle` versions aligned with `package.json` as part of
-this checklist.
+Keep `android/build.gradle` (`version`, `versionName`, `versionCode`) and
+`CHANGELOG.md` aligned with `package.json` on every release.
 
 ## Upgrading Opus
 

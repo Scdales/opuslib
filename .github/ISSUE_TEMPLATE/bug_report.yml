@@ -1,0 +1,64 @@
+name: Bug report
+description: Report a crash, build failure, or unexpected audio/encoding behavior
+labels: ["bug"]
+body:
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Preflight
+      options:
+        - label: I am using an Expo Development Build or bare React Native build (not Expo Go)
+          required: true
+        - label: I searched existing issues to make sure this is not a duplicate
+          required: true
+  - type: input
+    id: opuslib_version
+    attributes:
+      label: opuslib version
+      placeholder: e.g. 0.2.1
+    validations:
+      required: true
+  - type: input
+    id: expo_rn_version
+    attributes:
+      label: Expo SDK and React Native versions
+      placeholder: e.g. Expo SDK 58 / React Native 0.88.2
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - iOS (physical device)
+        - iOS (simulator)
+        - Android (physical device)
+        - Android (emulator)
+        - Both iOS and Android
+    validations:
+      required: true
+  - type: input
+    id: device_os
+    attributes:
+      label: Device model and OS version
+      placeholder: e.g. iPhone 15 / iOS 18.2, Pixel 8 / Android 15
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the AudioConfig passed to startStreaming() and minimal reproduction code.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or build output
+      render: shell

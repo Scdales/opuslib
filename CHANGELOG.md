@@ -6,15 +6,50 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Expo config plugin (`app.plugin.js`) to configure iOS `NSMicrophoneUsageDescription`
+  and Android `RECORD_AUDIO` during `expo prebuild`.
+- Cross-platform `getPermissionsAsync()` and `requestPermissionsAsync()` methods.
+- `totalFrames` and `totalCallbacks` on `AudioEndEvent` (retaining `totalPackets`
+  for backward compatibility).
+- Runtime `AudioConfig` validation (`validateAudioConfig`) and `Uint8Array`
+  normalization (`toUint8Array`) at the JS boundary.
+- GitHub Actions CI covering JS lint/build/tests, tarball verification, host
+  Opus 1.6.1 C codec roundtrip tests, Android JNI 16 KB alignment, and iOS
+  `Opus.xcframework` builds.
+
 ### Changed
 
 - Build and test against Expo SDK 58 and React Native 0.88. The package still
-  supports apps on Expo SDK 54 and later. The published JavaScript and type
-  declarations are unchanged.
+  supports apps on Expo SDK 54 and later.
 - Apps on Expo SDK 56 or later need iOS 16.4. See the README.
+- Document `AudioChunkEvent.data` and `OpusFrame.data` as `Uint8Array` (matching
+  actual Expo Modules Core JSI output on iOS and Android) and normalize incoming
+  binary payloads to `Uint8Array`.
+- Mark `AudioConfig.packetDuration` optional/deprecated in favor of
+  `framesPerCallback`, and default `dredDuration` to `0`.
+- Publish using an explicit `package.json` `files` allowlist and narrowed
+  `peerDependencies` minimums (`expo >= 54`, `react >= 18`, `react-native >= 0.76`).
+- Remove unused scaffold `OpuslibView` files, duplicate `ios/opus_ctl_helpers.{c,h}`,
+  and `:tvos` from `ios/Opuslib.podspec`.
 
 ### Fixed
 
+- Reject stereo (`channels !== 1`) before native capture to prevent an
+  out-of-bounds read in `opus_encode` until interleaved stereo capture is built.
+- Fix iOS `AVAudioConverter` input buffer duplication during resampling,
+  deactivate `AVAudioSession` on stop, recover `AVAudioEngine` properly after
+  audio interruptions without overriding user pause, and fix startup/teardown
+  races and structured `AudioStreamException` codes.
+- Fix Android `AudioProcessor` `CountDownLatch` deadlock risk on init failure,
+  replace boxed `ArrayList<Short>` shifting with reusable primitive buffers,
+  add `RECORD_AUDIO` to `AndroidManifest.xml`, align Opus CTL settings with iOS
+  (`VBR=1`, `complexity=10`), and add `OnDestroy` teardown on both platforms.
+- Wire up `enableAmplitudeEvents` / `amplitude` event emission on both iOS and
+  Android, emit `error` before `audioEnd` on fatal capture failure, and surface
+  `opus_encode` errors instead of silently dropping frames.
+- Fix listener leaks, stale state, and misleading DRED copy in `example/App.tsx`.
 - `npm pack` no longer includes local native build output (`android/.cxx/`,
   `ios/opus-build/`) when the example app was built before packing.
 - iOS device builds now link. The podspec built Opus for the iOS simulator

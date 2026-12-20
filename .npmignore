@@ -14,6 +14,8 @@ __tests__
 /android/src/test/
 /android/build/
 /android/.cxx/
+/android/.gradle/
+/android/local.properties
 /ios/opus-build/
 /example/
 
@@ -21,3 +23,5 @@ __tests__
 /docs/
 /scripts/
 /CLAUDE.md
+/ROADMAP.md
+/SECURITY.md
