@@ -1,45 +1,57 @@
 import AVFoundation
 import ExpoModulesCore
 
-/**
- * AudioEngineManager - Manages AVAudioEngine for real-time audio capture.
- *
- * This class handles ONLY audio capture (AVAudioEngine lifecycle, audio session
- * configuration, the real-time tap callback, and interruption handling). All
- * Opus 1.6.1 encoding is delegated to AudioProcessor, which runs on its own
- * serial queue. The tap callback only converts the PCM format and copies the
- * samples across to the encoding queue — it never blocks on the encoder.
- */
+private final class AtomicBool: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value: Bool
+
+  init(_ initialValue: Bool) {
+    self.value = initialValue
+  }
+
+  func get() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+
+  func set(_ newValue: Bool) {
+    lock.lock()
+    value = newValue
+    lock.unlock()
+  }
+
+  func exchange(_ newValue: Bool) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    let previous = value
+    value = newValue
+    return previous
+  }
+}
+
 class AudioEngineManager {
-  // Audio engine and nodes
+  private let lifecycleLock = NSLock()
   private var audioEngine: AVAudioEngine?
   private var inputNode: AVAudioInputNode?
-
-  // Audio format converter
-  private var audioConverter: AVAudioConverter?
-
-  // Encoding processor (owns the encoder, runs on a separate serial queue)
   private var processor: AudioProcessor?
-
-  // Configuration (immutable after init)
   private let config: AudioConfig
 
-  // Recording state
-  private var isRecording = false
-  private var isPaused = false
-  private var loggedFirstBuffer = false
+  private var active = false
+  private let isRecording = AtomicBool(false)
+  private let isPaused = AtomicBool(false)
+  private let isInterrupted = AtomicBool(false)
+  private var audioSessionActivated = false
 
-  // Event callbacks
   private var onAudioChunk: (([EncodedFrame], Double, Int, Double, Int) -> Void)?
   private var onStarted: ((_ timestamp: Double, _ sampleRate: Int, _ channels: Int, _ bitrate: Int, _ frameSize: Double, _ preSkip: Int) -> Void)?
-  private var onEnd: ((_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int) -> Void)?
+  private var onEnd: ((_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int, _ totalFrames: Int) -> Void)?
   private var onAmplitude: ((Float, Float, Double) -> Void)?
-  private var onError: ((Error) -> Void)?
+  private var onError: ((Error, Bool) -> Void)?
 
   init(config: AudioConfig) {
     self.config = config
 
-    // Register for interruption notifications
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleInterruption),
@@ -48,127 +60,221 @@ class AudioEngineManager {
     )
   }
 
-  // MARK: - Public Methods
-
-  func start() throws {
-    guard !isRecording else {
-      throw AudioStreamError.alreadyStreaming
-    }
-
-    // Configure audio session
-    try configureAudioSession()
-
-    // Create and start the AudioProcessor (encoding thread)
-    let proc = AudioProcessor(config: config)
-    proc.setOnAudioChunk { [weak self] frames, timestamp, seq, duration, frameCount in
-      self?.onAudioChunk?(frames, timestamp, seq, duration, frameCount)
-    }
-    proc.setOnStarted { [weak self] timestamp, sampleRate, channels, bitrate, frameSize, preSkip in
-      self?.onStarted?(timestamp, sampleRate, channels, bitrate, frameSize, preSkip)
-    }
-    proc.setOnEnd { [weak self] timestamp, totalDuration, totalPackets in
-      self?.onEnd?(timestamp, totalDuration, totalPackets)
-    }
-
-    // Debug file
-    var debugURL: URL? = nil
-    if config.saveDebugAudio == true {
-      let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-      let timestamp = Date().timeIntervalSince1970
-      debugURL = documentsPath.appendingPathComponent("debug_pcm_\(timestamp).raw")
-    }
-
-    try proc.start(debugFileURL: debugURL)
-    processor = proc
-
-    // Create and configure AVAudioEngine
-    audioEngine = AVAudioEngine()
-    guard let audioEngine = audioEngine else {
-      throw AudioStreamError.audioEngineError("Failed to create AVAudioEngine")
-    }
-
-    inputNode = audioEngine.inputNode
-    guard let inputNode = inputNode else {
-      throw AudioStreamError.audioEngineError("Failed to get input node")
-    }
-
-    // Get hardware format from input node
-    let hardwareFormat = inputNode.outputFormat(forBus: 0)
-    print("[AudioEngineManager] Hardware format: \(hardwareFormat.sampleRate)Hz, \(hardwareFormat.channelCount)ch")
-
-    // Create desired output format (16kHz, mono, 16-bit PCM)
-    guard let outputFormat = AVAudioFormat(
-      commonFormat: .pcmFormatInt16,
-      sampleRate: Double(config.sampleRate),
-      channels: AVAudioChannelCount(config.channels),
-      interleaved: true
-    ) else {
-      throw AudioStreamError.audioEngineError("Failed to create output format")
-    }
-    print("[AudioEngineManager] Target output format: \(outputFormat.sampleRate)Hz, \(outputFormat.channelCount)ch")
-
-    // Create converter from hardware format to desired format
-    guard let converter = AVAudioConverter(from: hardwareFormat, to: outputFormat) else {
-      throw AudioStreamError.audioEngineError("Failed to create audio converter")
-    }
-    audioConverter = converter
-    print("[AudioEngineManager] Converter created: \(hardwareFormat.sampleRate)Hz → \(outputFormat.sampleRate)Hz")
-
-    // Calculate buffer size for one frame
-    let bufferSize: AVAudioFrameCount = 1024
-
-    // Install tap — real-time thread callback, only does format convert + copy + post
-    inputNode.installTap(
-      onBus: 0,
-      bufferSize: bufferSize,
-      format: hardwareFormat
-    ) { [weak self] buffer, _ in
-      self?.onTapBuffer(buffer)
-    }
-
-    // Start audio engine
-    try audioEngine.start()
-
-    isRecording = true
-
-    print("[AudioEngineManager] Started recording: \(hardwareFormat.sampleRate)Hz → \(config.sampleRate)Hz, \(config.channels) ch")
+  private func withLifecycleLock<T>(_ body: () throws -> T) rethrows -> T {
+    lifecycleLock.lock()
+    defer { lifecycleLock.unlock() }
+    return try body()
   }
 
-  func stop() {
-    guard isRecording else {
-      return
+  func prepareAndStartEngine() throws {
+    try withLifecycleLock {
+      guard !active, processor == nil else {
+        throw AudioStreamException(
+          code: "ALREADY_STREAMING",
+          message: "Audio streaming is already active"
+        )
+      }
+
+      var localProcessor: AudioProcessor?
+      var localEngine: AVAudioEngine?
+      var localInputNode: AVAudioInputNode?
+      var tapInstalled = false
+
+      do {
+        try configureAudioSessionLocked()
+
+        let proc = AudioProcessor(config: config)
+        proc.setOnAudioChunk { [weak self] frames, timestamp, seq, duration, frameCount in
+          self?.onAudioChunk?(frames, timestamp, seq, duration, frameCount)
+        }
+        proc.setOnStarted { [weak self] timestamp, sampleRate, channels, bitrate, frameSize, preSkip in
+          self?.onStarted?(timestamp, sampleRate, channels, bitrate, frameSize, preSkip)
+        }
+        proc.setOnEnd { [weak self] timestamp, totalDuration, totalPackets, totalFrames in
+          self?.onEnd?(timestamp, totalDuration, totalPackets, totalFrames)
+        }
+        proc.setOnAmplitude { [weak self] rms, peak, timestamp in
+          self?.onAmplitude?(rms, peak, timestamp)
+        }
+        proc.setOnError { [weak self] error in
+          self?.onError?(error, false)
+        }
+
+        var debugURL: URL? = nil
+        if config.saveDebugAudio == true {
+          let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+          let timestamp = Date().timeIntervalSince1970
+          debugURL = documentsPath.appendingPathComponent("debug_pcm_\(timestamp).raw")
+        }
+
+        try proc.prepare(debugFileURL: debugURL)
+        localProcessor = proc
+
+        let engine = AVAudioEngine()
+        localEngine = engine
+        let input = engine.inputNode
+        localInputNode = input
+
+        let hardwareFormat = input.outputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
+          throw AudioStreamException(
+            code: "AUDIO_CAPTURE_ERROR",
+            message: "Audio input hardware format is unavailable"
+          )
+        }
+
+        guard let outputFormat = AVAudioFormat(
+          commonFormat: .pcmFormatInt16,
+          sampleRate: Double(config.sampleRate),
+          channels: AVAudioChannelCount(config.channels),
+          interleaved: true
+        ) else {
+          throw AudioStreamException(
+            code: "AUDIO_CAPTURE_ERROR",
+            message: "Failed to create target audio format"
+          )
+        }
+
+        guard let converter = AVAudioConverter(from: hardwareFormat, to: outputFormat) else {
+          throw AudioStreamException(
+            code: "AUDIO_CAPTURE_ERROR",
+            message: "Failed to create audio converter"
+          )
+        }
+
+        isPaused.set(false)
+        isInterrupted.set(false)
+
+        let bufferSize: AVAudioFrameCount = 1024
+        input.installTap(
+          onBus: 0,
+          bufferSize: bufferSize,
+          format: hardwareFormat
+        ) { [weak self] buffer, _ in
+          self?.onTapBuffer(buffer, converter: converter, processor: proc)
+        }
+        tapInstalled = true
+
+        try engine.start()
+
+        processor = proc
+        audioEngine = engine
+        inputNode = input
+        active = true
+      } catch {
+        if tapInstalled {
+          localInputNode?.removeTap(onBus: 0)
+        }
+        localEngine?.stop()
+        localProcessor?.abort()
+        processor = nil
+        audioEngine = nil
+        inputNode = nil
+        active = false
+        isRecording.set(false)
+        isPaused.set(false)
+        isInterrupted.set(false)
+        deactivateAudioSessionLocked()
+        throw error
+      }
+    }
+  }
+
+  func beginDelivering() {
+    let proc: AudioProcessor? = withLifecycleLock {
+      return active ? processor : nil
+    }
+    proc?.emitStarted()
+    withLifecycleLock {
+      if active {
+        isRecording.set(true)
+      }
+    }
+  }
+
+  func abortBeforeStart() {
+    let proc: AudioProcessor? = withLifecycleLock {
+      active = false
+      isRecording.set(false)
+      isPaused.set(false)
+      isInterrupted.set(false)
+      inputNode?.removeTap(onBus: 0)
+      audioEngine?.stop()
+      audioEngine = nil
+      inputNode = nil
+      deactivateAudioSessionLocked()
+      let current = processor
+      processor = nil
+      return current
+    }
+    proc?.abort()
+  }
+
+  @discardableResult
+  func stop(fatalError: Error? = nil) -> Bool {
+    let proc: AudioProcessor? = withLifecycleLock {
+      guard active else {
+        return nil
+      }
+
+      active = false
+      isRecording.set(false)
+      inputNode?.removeTap(onBus: 0)
+      audioEngine?.stop()
+      audioEngine = nil
+      inputNode = nil
+      isPaused.set(false)
+      isInterrupted.set(false)
+      deactivateAudioSessionLocked()
+
+      let current = processor
+      processor = nil
+      return current
     }
 
-    isRecording = false
+    guard let activeProcessor = proc else {
+      return false
+    }
 
-    // Stop audio capture
-    inputNode?.removeTap(onBus: 0)
-    audioEngine?.stop()
+    if let error = fatalError {
+      onError?(error, true)
+    }
 
-    // Flush and stop the encoding thread (synchronous — drains remaining samples,
-    // pads the final partial frame with silence, and emits audioEnd)
-    processor?.flushAndStop()
-    processor = nil
-
-    // Clean up
-    audioEngine = nil
-    inputNode = nil
-    audioConverter = nil
-
-    print("[AudioEngineManager] Stopped recording")
+    activeProcessor.flushAndStop()
+    return true
   }
 
   func pause() {
-    isPaused = true
-    print("[AudioEngineManager] Paused")
+    isPaused.set(true)
+  }
+
+  private func resumeEngineAfterInterruptionLocked() throws {
+    try AVAudioSession.sharedInstance().setActive(true)
+    audioSessionActivated = true
+    if let engine = audioEngine, !engine.isRunning {
+      try engine.start()
+    }
+    isInterrupted.set(false)
   }
 
   func resume() {
-    isPaused = false
-    print("[AudioEngineManager] Resumed")
-  }
+    var resumeError: Error?
+    withLifecycleLock {
+      if active, isInterrupted.get() {
+        do {
+          try resumeEngineAfterInterruptionLocked()
+        } catch {
+          resumeError = error
+          return
+        }
+      }
+      isPaused.set(false)
+    }
 
-  // MARK: - Event Handlers
+    if let error = resumeError {
+      stop(fatalError: error)
+    }
+  }
 
   func setOnAudioChunk(_ callback: @escaping ([EncodedFrame], Double, Int, Double, Int) -> Void) {
     self.onAudioChunk = callback
@@ -178,7 +284,7 @@ class AudioEngineManager {
     self.onStarted = callback
   }
 
-  func setOnEnd(_ callback: @escaping (_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int) -> Void) {
+  func setOnEnd(_ callback: @escaping (_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int, _ totalFrames: Int) -> Void) {
     self.onEnd = callback
   }
 
@@ -186,56 +292,54 @@ class AudioEngineManager {
     self.onAmplitude = callback
   }
 
-  func setOnError(_ callback: @escaping (Error) -> Void) {
+  func setOnError(_ callback: @escaping (Error, Bool) -> Void) {
     self.onError = callback
   }
 
-  // MARK: - Real-time Audio Thread (tap callback)
-  // Only does format conversion + copy + post. No encoding, no locks.
+  private func onTapBuffer(
+    _ buffer: AVAudioPCMBuffer,
+    converter: AVAudioConverter,
+    processor: AudioProcessor
+  ) {
+    guard isRecording.get(), !isPaused.get(), !isInterrupted.get() else { return }
+    guard buffer.frameLength > 0, buffer.format.sampleRate > 0 else { return }
 
-  private func onTapBuffer(_ buffer: AVAudioPCMBuffer) {
-    guard !isPaused else { return }
-    guard let audioConverter = audioConverter else { return }
-
-    // Calculate output buffer size based on sample rate conversion
     let sampleRateRatio = Double(config.sampleRate) / buffer.format.sampleRate
-    let outputFrameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * sampleRateRatio)
+    let outputFrameCapacity = max(
+      1,
+      AVAudioFrameCount(ceil(Double(buffer.frameLength) * sampleRateRatio))
+    )
 
-    // Create output buffer in desired format (e.g. 16kHz, Int16)
-    guard let outputFormat = audioConverter.outputFormat as? AVAudioFormat,
-          let convertedBuffer = AVAudioPCMBuffer(
-            pcmFormat: outputFormat,
-            frameCapacity: outputFrameCapacity
-          ) else { return }
+    guard let convertedBuffer = AVAudioPCMBuffer(
+      pcmFormat: converter.outputFormat,
+      frameCapacity: outputFrameCapacity
+    ) else { return }
 
-    // Convert audio from hardware format to desired format
     var error: NSError?
+    var inputConsumed = false
     let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
+      if inputConsumed {
+        outStatus.pointee = .noDataNow
+        return nil
+      }
+      inputConsumed = true
       outStatus.pointee = .haveData
       return buffer
     }
 
-    let status = audioConverter.convert(to: convertedBuffer, error: &error, withInputFrom: inputBlock)
-    if status == .error { return }
+    let status = converter.convert(to: convertedBuffer, error: &error, withInputFrom: inputBlock)
+    if status == .error || convertedBuffer.frameLength == 0 {
+      return
+    }
 
     guard let channelData = convertedBuffer.int16ChannelData else { return }
 
-    let frameLength = Int(convertedBuffer.frameLength)
-    let channelDataPointer = channelData[0]
-
-    if !loggedFirstBuffer {
-      print("[AudioEngineManager] First converted buffer: \(frameLength) samples at \(convertedBuffer.format.sampleRate)Hz")
-      loggedFirstBuffer = true
-    }
-
-    // Copy the PCM and post it to the encoding queue (does not block the tap)
-    let samples = Array(UnsafeBufferPointer(start: channelDataPointer, count: frameLength))
-    processor?.pushSamples(samples)
+    let sampleCount = Int(convertedBuffer.frameLength) * Int(convertedBuffer.format.channelCount)
+    let samples = Array(UnsafeBufferPointer(start: channelData[0], count: sampleCount))
+    processor.pushSamples(samples)
   }
 
-  // MARK: - Audio Session
-
-  private func configureAudioSession() throws {
+  private func configureAudioSessionLocked() throws {
     let audioSession = AVAudioSession.sharedInstance()
 
     let sessionConfig = config.iosAudioSession
@@ -243,31 +347,24 @@ class AudioEngineManager {
     let mode = Self.mapMode(sessionConfig?.mode)
     let options = Self.mapOptions(sessionConfig?.options)
 
-    // Try the requested config first; if it is an invalid combination, fall back to safe defaults
     do {
       try audioSession.setCategory(category, mode: mode, options: options)
-      print("[AudioEngineManager] Audio session configured: category=\(category.rawValue), mode=\(mode.rawValue), options=\(options.rawValue)")
     } catch {
-      print("[AudioEngineManager] Custom audio session config failed (\(error.localizedDescription)), falling back to defaults")
-      do {
-        try audioSession.setCategory(.record, mode: .measurement, options: [])
-        print("[AudioEngineManager] Audio session configured with defaults: category=record, mode=measurement, options=[]")
-      } catch {
-        print("[AudioEngineManager] Fallback audio session config also failed: \(error.localizedDescription), continuing with current session")
-      }
+      try audioSession.setCategory(.record, mode: .measurement, options: [])
     }
 
-    // setPreferredSampleRate / setPreferredIOBufferDuration are hints, not hard requirements — don't let them crash
-    do { try audioSession.setPreferredSampleRate(Double(config.sampleRate)) }
-    catch { print("[AudioEngineManager] setPreferredSampleRate failed: \(error.localizedDescription)") }
-
-    do { try audioSession.setPreferredIOBufferDuration(config.frameSize / 1000.0) }
-    catch { print("[AudioEngineManager] setPreferredIOBufferDuration failed: \(error.localizedDescription)") }
+    try? audioSession.setPreferredSampleRate(Double(config.sampleRate))
+    try? audioSession.setPreferredIOBufferDuration(config.frameSize / 1000.0)
 
     try audioSession.setActive(true)
+    audioSessionActivated = true
   }
 
-  // MARK: - String → AVAudioSession Mapping
+  private func deactivateAudioSessionLocked() {
+    guard audioSessionActivated else { return }
+    audioSessionActivated = false
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  }
 
   private static func mapCategory(_ value: String?) -> AVAudioSession.Category {
     guard let value = value else { return .record }
@@ -276,9 +373,7 @@ class AudioEngineManager {
     case "playAndRecord":   return .playAndRecord
     case "playback":        return .playback
     case "ambient":         return .ambient
-    default:
-      print("[AudioEngineManager] Unknown category '\(value)', falling back to .record")
-      return .record
+    default:                return .record
     }
   }
 
@@ -289,9 +384,7 @@ class AudioEngineManager {
     case "voiceChat":       return .voiceChat
     case "measurement":     return .measurement
     case "spokenAudio":     return .spokenAudio
-    default:
-      print("[AudioEngineManager] Unknown mode '\(value)', falling back to .measurement")
-      return .measurement
+    default:                return .measurement
     }
   }
 
@@ -305,8 +398,7 @@ class AudioEngineManager {
       case "allowBluetooth":      options.insert(.allowBluetooth)
       case "allowAirPlay":        options.insert(.allowAirPlay)
       case "allowBluetoothA2DP":  options.insert(.allowBluetoothA2DP)
-      default:
-        print("[AudioEngineManager] Unknown option '\(value)', skipping")
+      default:                    break
       }
     }
     return options
@@ -319,27 +411,39 @@ class AudioEngineManager {
       return
     }
 
-    switch type {
-    case .began:
-      print("[AudioEngineManager] Audio interruption began")
-      pause()
+    var resumeError: Error?
 
-    case .ended:
-      print("[AudioEngineManager] Audio interruption ended")
-      if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-        let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-        if options.contains(.shouldResume) {
-          resume()
+    withLifecycleLock {
+      guard active else { return }
+
+      switch type {
+      case .began:
+        isInterrupted.set(true)
+
+      case .ended:
+        if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
+          let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+          if options.contains(.shouldResume) {
+            do {
+              try resumeEngineAfterInterruptionLocked()
+            } catch {
+              resumeError = error
+            }
+          }
         }
-      }
 
-    @unknown default:
-      break
+      @unknown default:
+        break
+      }
+    }
+
+    if let error = resumeError {
+      stop(fatalError: error)
     }
   }
 
   deinit {
-    stop()
     NotificationCenter.default.removeObserver(self)
+    stop()
   }
 }

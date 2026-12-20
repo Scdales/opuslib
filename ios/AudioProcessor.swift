@@ -1,68 +1,49 @@
 import Foundation
 
-/**
- * AudioProcessor - Dedicated encoding thread for Opus encoding and dispatch.
- *
- * The real-time audio tap must never block, and the Opus encoder is not safe to
- * touch from multiple threads. This class isolates all encoder work onto a
- * single serial queue:
- * - The capture thread calls `pushSamples()`, which copies the PCM and posts it
- *   to the encoding queue.
- * - All mutable state (pendingSamples, encoder, sequenceNumber, level) is only
- *   accessed on the encoding queue, so no locks are needed.
- * - `audioStarted` / `audioEnd` events are emitted from the encoding queue, so
- *   `preSkip` / `sequenceNumber` are read without cross-thread risk.
- */
-
-/// A single encoded Opus frame with optional per-frame audio level
 struct EncodedFrame {
   let data: Data
-  let audioLevel: Float?  // nil when enableAudioLevel is false
+  let audioLevel: Float?
 }
 
 class AudioProcessor {
-  // Dedicated serial queue — all encoder access happens here
   private let queue = DispatchQueue(label: "com.opuslib.encoding", qos: .userInitiated)
 
-  // All fields below are only accessed on `queue` — no locks needed
   private var opusEncoder: OpusEncoder?
   private var pendingSamples: [Int16] = []
+  private var pendingReadOffset: Int = 0
   private let samplesPerFrame: Int
-  private let framesPerPacket: Int  // how many frames to batch before emitting
-  private var packetFrames: [EncodedFrame] = []  // independent Opus packets with per-frame level
+  private let framesPerPacket: Int
+  private var packetFrames: [EncodedFrame] = []
   private var sequenceNumber: Int = 0
+  private var totalFrames: Int = 0
   private var startTime: Double = 0
+  private var lastAmplitudeTime: Double = 0
 
-  // Whether to compute per-frame audio level
   private let enableAudioLevel: Bool
+  private let enableAmplitudeEvents: Bool
+  private let amplitudeEventInterval: Double
 
-  // Debug file
   private var pcmFileHandle: FileHandle?
 
-  // Event callbacks (all invoked on the encoding queue)
-  // onAudioChunk: (frames, timestamp, sequenceNumber, duration, frameCount)
   private var onAudioChunk: (([EncodedFrame], Double, Int, Double, Int) -> Void)?
   private var onStarted: ((_ timestamp: Double, _ sampleRate: Int, _ channels: Int, _ bitrate: Int, _ frameSize: Double, _ preSkip: Int) -> Void)?
-  private var onEnd: ((_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int) -> Void)?
+  private var onEnd: ((_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int, _ totalFrames: Int) -> Void)?
+  private var onAmplitude: ((Float, Float, Double) -> Void)?
+  private var onError: ((Error) -> Void)?
 
-  // Configuration (immutable)
   private let config: AudioConfig
 
   init(config: AudioConfig) {
     self.config = config
-    self.samplesPerFrame = Int(Double(config.sampleRate) * config.frameSize / 1000.0)
-    let framesPerCallback = config.framesPerCallback ?? 1
-    self.framesPerPacket = max(1, framesPerCallback)
+    self.samplesPerFrame = Int((Double(config.sampleRate) * config.frameSize / 1000.0).rounded())
+    self.framesPerPacket = max(1, config.framesPerCallback ?? 1)
     self.enableAudioLevel = config.enableAudioLevel ?? false
+    self.enableAmplitudeEvents = config.enableAmplitudeEvents ?? false
+    let rawInterval = config.amplitudeEventInterval ?? 16.0
+    self.amplitudeEventInterval = rawInterval.isFinite ? max(1.0, rawInterval) : 16.0
   }
 
-  // MARK: - Public API
-
-  /**
-   * Start: create the Opus encoder on the encoding queue and emit audioStarted.
-   * All encoder init + preSkip read happen on the same thread — no cross-thread risk.
-   */
-  func start(debugFileURL: URL? = nil) throws {
+  func prepare(debugFileURL: URL? = nil) throws {
     var initError: Error?
     queue.sync {
       do {
@@ -71,72 +52,66 @@ class AudioProcessor {
           channels: self.config.channels,
           bitrate: self.config.bitrate,
           frameSizeMs: self.config.frameSize,
-          dredDurationMs: self.config.dredDuration ?? 100
+          dredDurationMs: self.config.dredDuration ?? 0
         )
       } catch {
         initError = error
         return
       }
 
-      // Debug file
       if let url = debugFileURL {
         FileManager.default.createFile(atPath: url.path, contents: nil, attributes: nil)
         self.pcmFileHandle = try? FileHandle(forWritingTo: url)
       }
+    }
 
-      // Emit audioStarted on the encoding queue — preSkip read is safe here
+    if let error = initError {
+      throw error
+    }
+  }
+
+  func emitStarted() {
+    queue.sync {
+      guard let encoder = self.opusEncoder else { return }
       self.startTime = Date().timeIntervalSince1970 * 1000
-      let preSkip = self.opusEncoder?.preSkip ?? 0
+      self.lastAmplitudeTime = 0
       self.onStarted?(
         self.startTime,
         self.config.sampleRate,
         self.config.channels,
         self.config.bitrate,
         self.config.frameSize,
-        preSkip
+        encoder.preSkip
       )
     }
-
-    if let error = initError { throw error }
-
-    print("[AudioProcessor] Started: \(config.sampleRate)Hz, frame=\(samplesPerFrame) samples")
   }
 
-  /**
-   * Push raw PCM samples from the capture thread (copy + post, no shared state).
-   */
   func pushSamples(_ samples: [Int16]) {
+    guard !samples.isEmpty else { return }
     queue.async { [weak self] in
-      guard let self = self else { return }
+      guard let self = self, self.opusEncoder != nil else { return }
       self.pendingSamples.append(contentsOf: samples)
-      self._processFrames()
+      self.processFrames()
     }
   }
 
-  /**
-   * Synchronously flush remaining audio, emit audioEnd, and destroy the encoder.
-   * All sequenceNumber/encoder access on the encoding queue — no cross-thread risk.
-   */
   func flushAndStop() {
     queue.sync {
-      self._flushRemainingFrames()
+      self.flushRemainingFrames()
 
-      // Emit audioEnd on the encoding queue — sequenceNumber read is safe here
       let stopTime = Date().timeIntervalSince1970 * 1000
-      let totalDuration = stopTime - self.startTime
-      self.onEnd?(stopTime, totalDuration, self.sequenceNumber)
+      let totalDuration = self.startTime > 0 ? max(0, stopTime - self.startTime) : 0
+      self.onEnd?(stopTime, totalDuration, self.sequenceNumber, self.totalFrames)
 
-      // Destroy the encoder on the same thread that used it
-      self.opusEncoder = nil
-      self.pendingSamples.removeAll()
-      self.pcmFileHandle?.closeFile()
-      self.pcmFileHandle = nil
+      self.cleanupLocked()
     }
-
-    print("[AudioProcessor] Flushed and stopped")
   }
 
-  // MARK: - Event callbacks
+  func abort() {
+    queue.sync {
+      self.cleanupLocked()
+    }
+  }
 
   func setOnAudioChunk(_ callback: @escaping ([EncodedFrame], Double, Int, Double, Int) -> Void) {
     self.onAudioChunk = callback
@@ -146,101 +121,165 @@ class AudioProcessor {
     self.onStarted = callback
   }
 
-  func setOnEnd(_ callback: @escaping (_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int) -> Void) {
+  func setOnEnd(_ callback: @escaping (_ timestamp: Double, _ totalDuration: Double, _ totalPackets: Int, _ totalFrames: Int) -> Void) {
     self.onEnd = callback
   }
 
-  // MARK: - Encoding queue internals (all below only called on `queue`)
+  func setOnAmplitude(_ callback: @escaping (Float, Float, Double) -> Void) {
+    self.onAmplitude = callback
+  }
 
-  private func _processFrames() {
-    guard let opusEncoder = opusEncoder else { return }
+  func setOnError(_ callback: @escaping (Error) -> Void) {
+    self.onError = callback
+  }
 
-    while pendingSamples.count >= samplesPerFrame {
-      let frameData = Array(pendingSamples.prefix(samplesPerFrame))
-      pendingSamples.removeFirst(samplesPerFrame)
+  private func cleanupLocked() {
+    self.opusEncoder = nil
+    self.pendingSamples.removeAll()
+    self.pendingReadOffset = 0
+    self.packetFrames.removeAll()
+    try? self.pcmFileHandle?.close()
+    self.pcmFileHandle = nil
+  }
 
-      // Debug PCM file
-      if let fileHandle = pcmFileHandle {
-        frameData.withUnsafeBufferPointer { ptr in
-          let data = Data(bytes: ptr.baseAddress!, count: frameData.count * MemoryLayout<Int16>.size)
-          fileHandle.write(data)
-        }
-      }
+  private func availableSampleCount() -> Int {
+    return pendingSamples.count - pendingReadOffset
+  }
 
-      // Encode single frame to Opus
-      var encodedPacket: Data?
-      frameData.withUnsafeBufferPointer { bufferPointer in
-        guard let baseAddress = bufferPointer.baseAddress else { return }
-        encodedPacket = opusEncoder.encode(pcm: baseAddress, frameSize: samplesPerFrame)
-      }
-
-      guard let opusData = encodedPacket, !opusData.isEmpty else {
-        print("[AudioProcessor] Failed to encode Opus packet")
-        continue
-      }
-
-      // Per-frame audio level (RMS → dBFS → 0~1)
-      var frameLevel: Float? = nil
-      if enableAudioLevel {
-        var sumSquares: Double = 0.0
-        for sample in frameData {
-          let s = Double(sample) / 32768.0
-          sumSquares += s * s
-        }
-        let rms = sqrt(sumSquares / Double(frameData.count))
-        let dB = 20.0 * log10(max(rms, 1e-10))
-        let dbFloor = -35.0
-        let dbCeiling = -6.0
-        frameLevel = Float(max(0.0, min(1.0, (dB - dbFloor) / (dbCeiling - dbFloor))))
-      }
-
-      // Accumulate the encoded frame as an independent packet (no byte concatenation)
-      packetFrames.append(EncodedFrame(data: opusData, audioLevel: frameLevel))
-
-      // Emit once we have enough frames (framesPerCallback)
-      if packetFrames.count >= framesPerPacket {
-        let timestampMs = Date().timeIntervalSince1970 * 1000
-        let frameCount = packetFrames.count
-        let duration = Double(frameCount) * config.frameSize
-        onAudioChunk?(packetFrames, timestampMs, sequenceNumber, duration, frameCount)
-        sequenceNumber += 1
-        packetFrames.removeAll()
-      }
+  private func compactIfNeeded() {
+    if pendingReadOffset == pendingSamples.count {
+      pendingSamples.removeAll(keepingCapacity: true)
+      pendingReadOffset = 0
+    } else if pendingReadOffset >= samplesPerFrame * 4 {
+      pendingSamples.removeFirst(pendingReadOffset)
+      pendingReadOffset = 0
     }
   }
 
-  private func _flushRemainingFrames() {
+  private func computeMetrics(_ samples: ArraySlice<Int16>) -> (rms: Float, peak: Float) {
+    guard !samples.isEmpty else { return (0, 0) }
+    var sumSquares: Double = 0.0
+    var maxAbs: Double = 0.0
+    for sample in samples {
+      let normalized = abs(Double(sample)) / 32768.0
+      sumSquares += normalized * normalized
+      if normalized > maxAbs {
+        maxAbs = normalized
+      }
+    }
+    let rms = sqrt(sumSquares / Double(samples.count))
+    return (Float(min(1.0, rms)), Float(min(1.0, maxAbs)))
+  }
+
+  private func computeAudioLevel(rms: Float) -> Float {
+    let dB = 20.0 * log10(max(Double(rms), 1e-10))
+    let dbFloor = -35.0
+    let dbCeiling = -6.0
+    return Float(max(0.0, min(1.0, (dB - dbFloor) / (dbCeiling - dbFloor))))
+  }
+
+  private func maybeEmitAmplitude(rms: Float, peak: Float, timestampMs: Double) {
+    guard enableAmplitudeEvents else { return }
+    if lastAmplitudeTime == 0 || (timestampMs - lastAmplitudeTime) >= amplitudeEventInterval {
+      lastAmplitudeTime = timestampMs
+      onAmplitude?(rms, peak, timestampMs)
+    }
+  }
+
+  private func encodeFrame(_ frameSlice: ArraySlice<Int16>, with encoder: OpusEncoder) -> Data? {
+    do {
+      return try frameSlice.withUnsafeBufferPointer { bufferPointer in
+        guard let baseAddress = bufferPointer.baseAddress else { return nil }
+        return try encoder.encode(pcm: baseAddress, sampleCount: samplesPerFrame)
+      }
+    } catch {
+      onError?(error)
+      return nil
+    }
+  }
+
+  private func writeDebugPCM(_ frameSlice: ArraySlice<Int16>) {
+    guard let fileHandle = pcmFileHandle else { return }
+    let writeFailed: Bool = frameSlice.withUnsafeBufferPointer { ptr in
+      guard let baseAddress = ptr.baseAddress else { return false }
+      let data = Data(bytes: baseAddress, count: frameSlice.count * MemoryLayout<Int16>.size)
+      do {
+        try fileHandle.write(contentsOf: data)
+        return false
+      } catch {
+        return true
+      }
+    }
+    if writeFailed {
+      try? pcmFileHandle?.close()
+      pcmFileHandle = nil
+    }
+  }
+
+  private func emitCurrentBatch(timestampMs: Double) {
+    guard !packetFrames.isEmpty else { return }
+    let frameCount = packetFrames.count
+    let duration = Double(frameCount) * config.frameSize
+    onAudioChunk?(packetFrames, timestampMs, sequenceNumber, duration, frameCount)
+    sequenceNumber += 1
+    packetFrames.removeAll(keepingCapacity: true)
+  }
+
+  private func processFrames() {
     guard let opusEncoder = opusEncoder else { return }
 
-    // Pad remaining PCM with silence to fill the last frame
-    if !pendingSamples.isEmpty && pendingSamples.count < samplesPerFrame {
-      pendingSamples.append(contentsOf: [Int16](repeating: 0, count: samplesPerFrame - pendingSamples.count))
-    }
+    while availableSampleCount() >= samplesPerFrame {
+      let frameSlice = pendingSamples[pendingReadOffset..<(pendingReadOffset + samplesPerFrame)]
+      pendingReadOffset += samplesPerFrame
 
-    // Encode remaining frames
-    while pendingSamples.count >= samplesPerFrame {
-      let frameData = Array(pendingSamples.prefix(samplesPerFrame))
-      pendingSamples.removeFirst(samplesPerFrame)
+      writeDebugPCM(frameSlice)
 
-      var encodedPacket: Data?
-      frameData.withUnsafeBufferPointer { bufferPointer in
-        guard let baseAddress = bufferPointer.baseAddress else { return }
-        encodedPacket = opusEncoder.encode(pcm: baseAddress, frameSize: samplesPerFrame)
+      guard let opusData = encodeFrame(frameSlice, with: opusEncoder), !opusData.isEmpty else {
+        continue
       }
 
-      guard let opusData = encodedPacket, !opusData.isEmpty else { continue }
-      // Flush frames get level 0 (silence-padded)
-      packetFrames.append(EncodedFrame(data: opusData, audioLevel: enableAudioLevel ? 0.0 : nil))
+      let nowMs = Date().timeIntervalSince1970 * 1000
+      var frameLevel: Float? = nil
+      if enableAudioLevel || enableAmplitudeEvents {
+        let metrics = computeMetrics(frameSlice)
+        if enableAudioLevel {
+          frameLevel = computeAudioLevel(rms: metrics.rms)
+        }
+        maybeEmitAmplitude(rms: metrics.rms, peak: metrics.peak, timestampMs: nowMs)
+      }
+
+      packetFrames.append(EncodedFrame(data: opusData, audioLevel: frameLevel))
+      totalFrames += 1
+
+      if packetFrames.count >= framesPerPacket {
+        emitCurrentBatch(timestampMs: nowMs)
+      }
     }
 
-    // Flush any remaining frames (even if fewer than framesPerPacket)
-    if !packetFrames.isEmpty {
-      let timestampMs = Date().timeIntervalSince1970 * 1000
-      let frameCount = packetFrames.count
-      let duration = Double(frameCount) * config.frameSize
-      onAudioChunk?(packetFrames, timestampMs, sequenceNumber, duration, frameCount)
-      sequenceNumber += 1
-      packetFrames.removeAll()
+    compactIfNeeded()
+  }
+
+  private func flushRemainingFrames() {
+    processFrames()
+    guard let opusEncoder = opusEncoder else { return }
+
+    let remainingCount = availableSampleCount()
+    if remainingCount > 0 {
+      let remainingSlice = pendingSamples[pendingReadOffset..<pendingSamples.count]
+      let level: Float? = enableAudioLevel ? computeAudioLevel(rms: computeMetrics(remainingSlice).rms) : nil
+
+      var padded = [Int16](repeating: 0, count: samplesPerFrame)
+      padded.replaceSubrange(0..<remainingCount, with: remainingSlice)
+
+      if let opusData = encodeFrame(padded[...], with: opusEncoder), !opusData.isEmpty {
+        packetFrames.append(EncodedFrame(data: opusData, audioLevel: level))
+        totalFrames += 1
+      }
+
+      pendingSamples.removeAll()
+      pendingReadOffset = 0
     }
+
+    emitCurrentBatch(timestampMs: Date().timeIntervalSince1970 * 1000)
   }
 }

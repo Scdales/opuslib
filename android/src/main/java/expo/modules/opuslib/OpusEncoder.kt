@@ -1,102 +1,103 @@
 package expo.modules.opuslib
 
-import android.util.Log
+import kotlin.math.roundToInt
 
-/**
- * OpusEncoder - Kotlin wrapper for Opus 1.6.1 with DRED support
- *
- * This class provides a Kotlin interface to the Opus 1.6.1 C library via JNI
- * for encoding PCM audio to Opus format with Deep Redundancy (DRED) support.
- *
- * DRED embeds up to 1 second of recovery data in packet padding for improved
- * audio quality on lossy networks.
- */
 class OpusEncoder(
   private val sampleRate: Int,
   private val channels: Int,
   private val bitrate: Int,
   frameSizeMs: Double,
-  dredDurationMs: Int = 100
+  dredDurationMs: Int = 0
 ) {
   companion object {
-    private const val TAG = "OpusEncoder"
+    val SUPPORTED_SAMPLE_RATES = setOf(8000, 12000, 16000, 24000, 48000)
+    val SUPPORTED_FRAME_SIZES_MS = setOf(2.5, 5.0, 10.0, 20.0, 40.0, 60.0)
+    const val MIN_BITRATE = 500
+    const val MAX_BITRATE = 512000
+    const val MAX_FRAMES_PER_CALLBACK = 1000
+    const val MAX_DRED_DURATION_MS = 1000
+
+    fun validateConfig(
+      sampleRate: Int,
+      channels: Int,
+      bitrate: Int,
+      frameSizeMs: Double,
+      dredDurationMs: Int
+    ) {
+      if (channels != 1) {
+        throw AudioStreamException(
+          "INVALID_AUDIO_CONFIG",
+          "Unsupported channel count $channels. Only mono (1 channel) is supported."
+        )
+      }
+      if (sampleRate !in SUPPORTED_SAMPLE_RATES) {
+        throw AudioStreamException(
+          "INVALID_AUDIO_CONFIG",
+          "Unsupported sample rate $sampleRate. Supported rates: 8000, 12000, 16000, 24000, 48000."
+        )
+      }
+      if (frameSizeMs !in SUPPORTED_FRAME_SIZES_MS) {
+        throw AudioStreamException(
+          "INVALID_AUDIO_CONFIG",
+          "Unsupported frame size ${frameSizeMs}ms. Supported sizes: 2.5, 5, 10, 20, 40, 60."
+        )
+      }
+      if (bitrate < MIN_BITRATE || bitrate > MAX_BITRATE) {
+        throw AudioStreamException(
+          "INVALID_AUDIO_CONFIG",
+          "Bitrate $bitrate out of range ($MIN_BITRATE-$MAX_BITRATE)."
+        )
+      }
+      if (dredDurationMs < 0 || dredDurationMs > MAX_DRED_DURATION_MS) {
+        throw AudioStreamException(
+          "INVALID_AUDIO_CONFIG",
+          "dredDuration $dredDurationMs out of range (0-$MAX_DRED_DURATION_MS)."
+        )
+      }
+    }
 
     init {
-      try {
-        System.loadLibrary("opuslib-jni")
-        Log.i(TAG, "Loaded opuslib-jni native library")
-      } catch (e: UnsatisfiedLinkError) {
-        Log.e(TAG, "Failed to load opuslib-jni native library", e)
-        throw e
-      }
+      System.loadLibrary("opuslib-jni")
     }
   }
 
-  val frameSize: Int = (sampleRate * frameSizeMs / 1000.0).toInt()
+  val frameSize: Int = (sampleRate * frameSizeMs / 1000.0).roundToInt()
   private var encoderPtr: Long = 0
 
-  /**
-   * Encoder lookahead (pre-skip) in samples. Decoders should skip this many
-   * samples at the start of the stream to account for the encoder's
-   * algorithmic delay.
-   */
   var preSkip: Int = 0
     private set
 
   init {
-    // Create native encoder
+    validateConfig(sampleRate, channels, bitrate, frameSizeMs, dredDurationMs)
+
     encoderPtr = nativeCreate(sampleRate, channels, bitrate, dredDurationMs)
     if (encoderPtr == 0L) {
-      throw RuntimeException("Failed to create Opus encoder")
+      throw AudioStreamException("OPUS_ENCODING_ERROR", "Failed to create Opus encoder")
     }
 
-    // Read encoder lookahead (pre-skip)
     preSkip = nativeGetLookahead(encoderPtr)
-
-    Log.i(TAG, """
-      Opus encoder initialized:
-        - Sample rate: ${sampleRate}Hz
-        - Channels: $channels
-        - Bitrate: ${bitrate / 1000}kbps
-        - Frame size: $frameSize samples (${frameSizeMs}ms)
-        - Pre-skip: $preSkip samples
-        - DRED: ${dredDurationMs}ms
-    """.trimIndent())
   }
 
-  /**
-   * Encode PCM samples to Opus
-   *
-   * @param pcm PCM samples as ShortArray (Int16)
-   * @param frameSize Number of samples per channel (must match configured frameSize)
-   * @return Opus-encoded bytes, or null on failure
-   */
   fun encode(pcm: ShortArray, frameSize: Int): ByteArray? {
     if (encoderPtr == 0L) {
-      throw RuntimeException("Encoder not initialized")
+      throw AudioStreamException("OPUS_ENCODING_ERROR", "Encoder not initialized")
     }
 
-    if (frameSize != this.frameSize) {
+    if (frameSize != this.frameSize || pcm.size < frameSize * channels) {
       throw IllegalArgumentException(
-        "Frame size mismatch: expected ${this.frameSize}, got $frameSize"
+        "Frame size mismatch: expected ${this.frameSize * channels} samples, got ${pcm.size} (frameSize=$frameSize)"
       )
     }
 
-    return nativeEncode(encoderPtr, pcm, frameSize)
+    return nativeEncode(encoderPtr, pcm, frameSize, channels)
   }
 
-  /**
-   * Destroy encoder and free native resources
-   */
   fun destroy() {
     if (encoderPtr != 0L) {
       nativeDestroy(encoderPtr)
       encoderPtr = 0
-      Log.i(TAG, "Opus encoder destroyed")
     }
   }
-
-  // Native methods (implemented in opus_jni_wrapper.cpp)
 
   private external fun nativeCreate(
     sampleRate: Int,
@@ -108,7 +109,8 @@ class OpusEncoder(
   private external fun nativeEncode(
     encoderPtr: Long,
     pcm: ShortArray,
-    frameSize: Int
+    frameSize: Int,
+    channels: Int
   ): ByteArray?
 
   private external fun nativeDestroy(encoderPtr: Long)

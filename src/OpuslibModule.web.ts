@@ -1,53 +1,88 @@
-import type { AudioConfig } from './Opuslib.types'
+import type {
+  AmplitudeEvent,
+  AudioChunkEvent,
+  AudioConfig,
+  AudioEndEvent,
+  AudioStartedEvent,
+  ErrorEvent,
+  OpuslibEvents,
+  PermissionResponse,
+  Subscription,
+} from './Opuslib.types'
 
-/**
- * Web implementation of Opuslib (placeholder)
- *
- * Note: Web implementation requires WebRTC or WebAssembly Opus encoder
- * This is a stub for now - native platforms only
- */
+const UNSUPPORTED_MESSAGE =
+  'Opuslib is not supported on web platform. Use iOS or Android.'
+
+const noopSubscription = (): Subscription => ({
+  remove: () => {},
+})
+
+function addListener(
+  eventName: 'audioChunk',
+  listener: (event: AudioChunkEvent) => void,
+): Subscription
+function addListener(
+  eventName: 'amplitude',
+  listener: (event: AmplitudeEvent) => void,
+): Subscription
+function addListener(
+  eventName: 'audioStarted',
+  listener: (event: AudioStartedEvent) => void,
+): Subscription
+function addListener(
+  eventName: 'audioEnd',
+  listener: (event: AudioEndEvent) => void,
+): Subscription
+function addListener(
+  eventName: 'error',
+  listener: (event: ErrorEvent) => void,
+): Subscription
+function addListener(
+  _eventName: keyof OpuslibEvents,
+  _listener: (event: any) => void,
+): Subscription {
+  return noopSubscription()
+}
+
 export default {
-  startStreaming: async (config: AudioConfig): Promise<void> => {
-    throw new Error(
-      'Opuslib is not supported on web platform. Use iOS or Android.',
-    )
+  getPermissionsAsync: async (): Promise<PermissionResponse> => {
+    throw new Error(UNSUPPORTED_MESSAGE)
+  },
+
+  requestPermissionsAsync: async (): Promise<PermissionResponse> => {
+    throw new Error(UNSUPPORTED_MESSAGE)
+  },
+
+  startStreaming: async (_config: AudioConfig): Promise<void> => {
+    throw new Error(UNSUPPORTED_MESSAGE)
   },
 
   stopStreaming: async (): Promise<void> => {
-    throw new Error(
-      'Opuslib is not supported on web platform. Use iOS or Android.',
-    )
+    throw new Error(UNSUPPORTED_MESSAGE)
   },
 
   pauseStreaming: (): void => {
-    throw new Error(
-      'Opuslib is not supported on web platform. Use iOS or Android.',
-    )
+    throw new Error(UNSUPPORTED_MESSAGE)
   },
 
   resumeStreaming: (): void => {
-    throw new Error(
-      'Opuslib is not supported on web platform. Use iOS or Android.',
-    )
+    throw new Error(UNSUPPORTED_MESSAGE)
   },
 
-  addListener: () => ({
-    remove: () => {},
-  }),
+  addListener,
 
-  addAmplitudeListener: () => ({
-    remove: () => {},
-  }),
+  addAmplitudeListener: (
+    _listener: (event: AmplitudeEvent) => void,
+  ): Subscription => noopSubscription(),
 
-  addAudioStartedListener: () => ({
-    remove: () => {},
-  }),
+  addAudioStartedListener: (
+    _listener: (event: AudioStartedEvent) => void,
+  ): Subscription => noopSubscription(),
 
-  addAudioEndListener: () => ({
-    remove: () => {},
-  }),
+  addAudioEndListener: (
+    _listener: (event: AudioEndEvent) => void,
+  ): Subscription => noopSubscription(),
 
-  addErrorListener: () => ({
-    remove: () => {},
-  }),
+  addErrorListener: (_listener: (event: ErrorEvent) => void): Subscription =>
+    noopSubscription(),
 }

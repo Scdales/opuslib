@@ -9,33 +9,31 @@ const config: AudioConfig = {
   channels: 1,
   bitrate: 24000,
   frameSize: 20,
-  packetDuration: 100,
 }
 
 describe('OpuslibModule (web stub)', () => {
-  it('rejects startStreaming with the unsupported-platform error', async () => {
+  it('rejects permission and streaming async methods with the unsupported-platform error', async () => {
+    await expect(OpuslibWeb.getPermissionsAsync()).rejects.toThrow(UNSUPPORTED)
+    await expect(OpuslibWeb.requestPermissionsAsync()).rejects.toThrow(
+      UNSUPPORTED,
+    )
     await expect(OpuslibWeb.startStreaming(config)).rejects.toThrow(UNSUPPORTED)
-  })
-
-  it('rejects stopStreaming with the unsupported-platform error', async () => {
     await expect(OpuslibWeb.stopStreaming()).rejects.toThrow(UNSUPPORTED)
   })
 
-  it('throws synchronously from pauseStreaming', () => {
+  it('throws synchronously from pauseStreaming and resumeStreaming', () => {
     expect(() => OpuslibWeb.pauseStreaming()).toThrow(UNSUPPORTED)
-  })
-
-  it('throws synchronously from resumeStreaming', () => {
     expect(() => OpuslibWeb.resumeStreaming()).toThrow(UNSUPPORTED)
   })
 
   it('returns removable no-op subscriptions from every listener', () => {
+    const noop = () => {}
     const subscriptions = [
-      OpuslibWeb.addListener(),
-      OpuslibWeb.addAmplitudeListener(),
-      OpuslibWeb.addAudioStartedListener(),
-      OpuslibWeb.addAudioEndListener(),
-      OpuslibWeb.addErrorListener(),
+      OpuslibWeb.addListener('audioChunk', noop),
+      OpuslibWeb.addAmplitudeListener(noop),
+      OpuslibWeb.addAudioStartedListener(noop),
+      OpuslibWeb.addAudioEndListener(noop),
+      OpuslibWeb.addErrorListener(noop),
     ]
     for (const sub of subscriptions) {
       expect(typeof sub.remove).toBe('function')
