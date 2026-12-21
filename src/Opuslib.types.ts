@@ -89,3 +89,75 @@ export type OpuslibEvents = {
   audioEnd: (event: AudioEndEvent) => void
   error: (event: ErrorEvent) => void
 }
+
+export type OpusStreamPreset = 'speech'
+
+export type OpusStreamErrorCode =
+  | 'ALREADY_STREAMING'
+  | 'PERMISSION_DENIED'
+  | 'INVALID_AUDIO_CONFIG'
+  | 'AUDIO_CAPTURE_ERROR'
+  | 'OPUS_ENCODING_ERROR'
+  | 'STREAM_STOPPED_DURING_START'
+  | 'UNSUPPORTED_PLATFORM'
+  | 'UNKNOWN_ERROR'
+
+export interface OpusPacket {
+  data: Uint8Array
+  packetIndex: number
+  sampleOffset: number
+  duration: number
+  timestamp: number
+  audioLevel?: number
+}
+
+export type OpusStreamConfigOverrides = Partial<
+  Omit<AudioConfig, 'packetDuration' | 'dredDuration'>
+>
+
+export interface UseOpusStreamOptions extends OpusStreamConfigOverrides {
+  preset?: OpusStreamPreset
+  onPacket?: (packet: OpusPacket) => void
+  onStarted?: (event: AudioStartedEvent) => void
+  onEnd?: (event: AudioEndEvent) => void
+  onAmplitude?: (event: AmplitudeEvent) => void
+  onError?: (error: Error & { code: string }) => void
+}
+
+export interface OpusStreamHandle {
+  start: (overrides?: OpusStreamConfigOverrides) => Promise<void>
+  stop: () => Promise<AudioEndEvent | null>
+  pause: () => void
+  resume: () => void
+}
+
+export interface UseOpusStreamResult {
+  stream: OpusStreamHandle
+  isStreaming: boolean
+  isPaused: boolean
+  isStarting: boolean
+  isStopping: boolean
+  permission: PermissionResponse | null
+  session: AudioStartedEvent | null
+  error: (Error & { code: string }) | null
+}
+
+export type OpusPacketMode = 'silk' | 'hybrid' | 'celt'
+
+export type OpusPacketBandwidth =
+  | 'narrowband'
+  | 'mediumband'
+  | 'wideband'
+  | 'superwideband'
+  | 'fullband'
+
+export interface OpusPacketInfo {
+  config: number
+  mode: OpusPacketMode
+  bandwidth: OpusPacketBandwidth
+  channels: 1 | 2
+  frameDurationMs: number
+  frameCount: number
+  durationMs: number
+  byteLength: number
+}
