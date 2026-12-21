@@ -47,6 +47,9 @@ const FORBIDDEN_PATTERNS = [
   /^android\/build\//,
   /^android\/local\.properties$/,
   /^android\/src\/(?:test|androidTest)\//,
+  /^opus-1\.6\.1\/dnn\/.*_data\.c$/,
+  /^opus-1\.6\.1\/tests\//,
+  /^opus-1\.6\.1\/doc\//,
   /OpuslibView/,
   /opus_ctl_helpers/,
 ]
