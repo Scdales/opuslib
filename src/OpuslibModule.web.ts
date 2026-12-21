@@ -13,6 +13,12 @@ import type {
 const UNSUPPORTED_MESSAGE =
   'Opuslib is not supported on web platform. Use iOS or Android.'
 
+function unsupportedError(): Error & { code: string } {
+  const err = new Error(UNSUPPORTED_MESSAGE) as Error & { code: string }
+  err.code = 'UNSUPPORTED_PLATFORM'
+  return err
+}
+
 const noopSubscription = (): Subscription => ({
   remove: () => {},
 })
@@ -46,27 +52,27 @@ function addListener(
 
 export default {
   getPermissionsAsync: async (): Promise<PermissionResponse> => {
-    throw new Error(UNSUPPORTED_MESSAGE)
+    throw unsupportedError()
   },
 
   requestPermissionsAsync: async (): Promise<PermissionResponse> => {
-    throw new Error(UNSUPPORTED_MESSAGE)
+    throw unsupportedError()
   },
 
   startStreaming: async (_config: AudioConfig): Promise<void> => {
-    throw new Error(UNSUPPORTED_MESSAGE)
+    throw unsupportedError()
   },
 
   stopStreaming: async (): Promise<void> => {
-    throw new Error(UNSUPPORTED_MESSAGE)
+    throw unsupportedError()
   },
 
   pauseStreaming: (): void => {
-    throw new Error(UNSUPPORTED_MESSAGE)
+    throw unsupportedError()
   },
 
   resumeStreaming: (): void => {
-    throw new Error(UNSUPPORTED_MESSAGE)
+    throw unsupportedError()
   },
 
   addListener,

@@ -1,15 +1,41 @@
 # opuslib
 
-**Opus 1.6.1 audio encoding for React Native and Expo**
-
-Real-time audio capture and encoding using the latest Opus 1.6.1 codec, built from source with full native integration for iOS and Android.
+**Stream microphone audio as raw Opus 1.6.1 packets in Expo and React Native on iOS and Android.**
 
 [![CI](https://github.com/Scdales/opuslib/actions/workflows/ci.yml/badge.svg)](https://github.com/Scdales/opuslib/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/opuslib.svg)](https://www.npmjs.com/package/opuslib)
 [![npm downloads](https://img.shields.io/npm/dm/opuslib.svg)](https://www.npmjs.com/package/opuslib)
 [![License: MIT](https://img.shields.io/npm/l/opuslib.svg)](https://opensource.org/licenses/MIT)
 
-> **Requires an Expo Development Build (or bare React Native).** Because `opuslib` compiles native C/Swift/Kotlin code, it does not run in Expo Go.
+> **Requires an Expo Development Build (or bare React Native).** Because `opuslib` compiles vendored C/Swift/Kotlin code from Opus 1.6.1 source, it does not run in Expo Go.
+
+```tsx
+import { useOpusStream } from 'opuslib';
+
+const { stream, isStreaming, error } = useOpusStream({
+  preset: 'speech', // 16 kHz mono, 24 kbps, 20 ms frames (~91% smaller than raw PCM16)
+  onPacket: ({ data }) => socket.send(data),
+});
+
+// Start capture (checks/requests microphone permission automatically)
+await stream.start();
+
+// Stop capture (resolves after the final flushed packet and audioEnd are delivered)
+await stream.stop();
+```
+
+See the runnable [example app](example/App.tsx) (live Opus vs PCM16 byte counter + zero-credential RFC 6716 packet check) and the optional [live transcription WebSocket relay](example/relay/README.md) for xAI and Deepgram Flux.
+
+### Compatibility Matrix
+
+| Requirement | Supported | Notes |
+| --- | --- | --- |
+| Expo SDK | `54` - `58` | Tested against SDK 58; SDK 56+ requires iOS 16.4+ |
+| React Native | `0.76+` | Tested against `0.88.2` |
+| React | `18+` | Tested against `19.3` |
+| iOS | `15.1+` | `Opus.xcframework` (`arm64` device + `arm64`/`x86_64` simulator); requires `cmake` (`brew install cmake`) |
+| Android | API `24+` | `arm64-v8a`, `armeabi-v7a`, `x86_64` with 16 KB ELF alignment |
+| Web | Not supported | JS stub throws an explicit unsupported error |
 
 ---
 ## Story
@@ -21,16 +47,17 @@ Created as I had a need for real-time voice communication in a React Native app.
 ## Features
 
 - **Opus 1.6.1** - Latest codec version compiled from the [official source](https://opus-codec.org/downloads/)
+- **`useOpusStream` hook** - Speech preset (16 kHz mono, 24 kbps, 20 ms), automatic permission handling, per-packet callbacks, and flush-aware `stop()`
 - **Low Latency** - Real-time encoding with minimal overhead
 - **Native Performance** - Direct C/C++ integration, no JavaScript encoding
 - **Thread-safe encoding** - Capture and Opus encoding run on separate threads, so the real-time audio thread is never blocked
-- **Audio level metering** - Optional per-frame level (0.0–1.0) via `enableAudioLevel`
+- **Audio level metering** - Optional per-frame level (0.0-1.0) via `enableAudioLevel`
 - **Lifecycle events** - `audioStarted` / `audioEnd` with session metadata, plus flush-on-stop so no trailing audio is lost
-- **High Quality** - 24kbps achieves excellent speech quality
+- **High Quality** - 24kbps achieves excellent speech quality (~91% smaller than 16 kHz mono PCM16)
 - **Cross-Platform** - iOS and Android with a consistent API
 - **Zero Dependencies** - Self-contained with vendored Opus source
 - **Configurable** - Bitrate, sample rate, frame size, frame batching
-- **Event-Based** - Stream encoded audio chunks via events
+- **Event-Based** - Stream encoded audio chunks via events or the `useOpusStream` hook
 
 ### Why Opus 1.6.1?
 
@@ -102,6 +129,32 @@ cd ios && pod install && cd ..
 
 ## Quick Start
 
+### Recommended: `useOpusStream` Hook
+
+`useOpusStream` wraps the low-level API with a `'speech'` preset (`16 kHz` mono, `24 kbps`, `20 ms` frames, internal batching of `5` frames per native callback), automatic permission checks, subscription cleanup on stop/unmount, and a flush-aware `stream.stop()`.
+
+```tsx
+import { useOpusStream } from 'opuslib';
+
+function Recorder({ socket }: { socket: WebSocket }) {
+  const { stream, isStreaming, isPaused, error } = useOpusStream({
+    preset: 'speech',
+    enableAudioLevel: true,
+    onPacket: ({ data, packetIndex, sampleOffset, duration, audioLevel }) => {
+      // data is a Uint8Array containing one complete raw Opus packet
+      socket.send(data);
+    },
+  });
+
+  // stream.start() validates config, checks/requests permission, and begins capture.
+  // stream.stop() resolves with AudioEndEvent only after trailing flushed packets arrive.
+}
+```
+
+### Low-Level Event API
+
+The default export (`Opuslib`) remains available if you prefer managing subscriptions outside React:
+
 ```typescript
 import Opuslib, { type Subscription } from 'opuslib';
 
@@ -160,7 +213,55 @@ async function stopRecording() {
 
 ## API Reference
 
-### Methods
+### Hook: `useOpusStream(options?)`
+
+```typescript
+const {
+  stream,      // { start(overrides?), stop(), pause(), resume() }
+  isStreaming, // boolean
+  isPaused,    // boolean
+  isStarting,  // boolean
+  isStopping,  // boolean
+  permission,  // PermissionResponse | null
+  session,     // AudioStartedEvent | null (includes preSkip)
+  error,       // OpusStreamError | null (Error with string .code)
+} = useOpusStream({
+  preset: 'speech', // 16 kHz mono, 24 kbps, 20 ms, framesPerCallback: 5
+  onPacket: (packet: OpusPacket) => {},
+  onStarted: (event: AudioStartedEvent) => {},
+  onEnd: (event: AudioEndEvent) => {},
+  onAmplitude: (event: AmplitudeEvent) => {},
+  onError: (error: OpusStreamError) => {},
+});
+```
+
+Each `onPacket` call receives one complete, independently decodable Opus packet:
+
+```typescript
+interface OpusPacket {
+  data: Uint8Array;
+  packetIndex: number;   // 0-based monotonically increasing index
+  sampleOffset: number;  // sample offset at the configured sampleRate
+  duration: number;      // frame duration in milliseconds
+  timestamp: number;     // capture callback timestamp in ms
+  audioLevel?: number;   // 0.0-1.0 when enableAudioLevel is true
+}
+```
+
+Attempting to start a second concurrent stream rejects with an `OpusStreamError` whose `code` is `'ALREADY_STREAMING'`. `stream.stop()` resolves with the `AudioEndEvent` only after native capture finishes flushing and all trailing packets have been passed to `onPacket`.
+
+### Helper: `inspectOpusPacket(packet: Uint8Array)`
+
+Parses the RFC 6716 Table-of-Contents (TOC) byte of a raw Opus packet without needing a decoder:
+
+```typescript
+import { inspectOpusPacket } from 'opuslib';
+
+const info = inspectOpusPacket(packet.data);
+// { config, mode: 'silk' | 'hybrid' | 'celt', bandwidth, channels: 1 | 2, frameDurationMs, frameCount, durationMs, byteLength }
+```
+
+### Low-Level Methods
 
 #### `getPermissionsAsync(): Promise<PermissionResponse>` / `requestPermissionsAsync(): Promise<PermissionResponse>`
 

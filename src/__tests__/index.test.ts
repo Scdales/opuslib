@@ -1,9 +1,13 @@
 import Opuslib, {
   MAX_BITRATE,
   MIN_BITRATE,
+  OPUS_STREAM_PRESETS,
+  OpusStreamError,
   SUPPORTED_FRAME_SIZES,
   SUPPORTED_SAMPLE_RATES,
+  inspectOpusPacket,
   toUint8Array,
+  useOpusStream,
   validateAudioConfig,
 } from '../index'
 
@@ -35,6 +39,16 @@ describe('package entry point', () => {
     expect(typeof Opuslib.addErrorListener).toBe('function')
     expect(typeof validateAudioConfig).toBe('function')
     expect(typeof toUint8Array).toBe('function')
+    expect(typeof useOpusStream).toBe('function')
+    expect(typeof inspectOpusPacket).toBe('function')
+    expect(typeof OpusStreamError).toBe('function')
+    expect(OPUS_STREAM_PRESETS.speech).toEqual({
+      sampleRate: 16000,
+      channels: 1,
+      bitrate: 24000,
+      frameSize: 20,
+      framesPerCallback: 5,
+    })
     expect(SUPPORTED_SAMPLE_RATES).toEqual([8000, 12000, 16000, 24000, 48000])
     expect(SUPPORTED_FRAME_SIZES).toEqual([2.5, 5, 10, 20, 40, 60])
     expect(MIN_BITRATE).toBe(500)

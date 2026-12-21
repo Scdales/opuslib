@@ -8,6 +8,15 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `useOpusStream` React hook with the `'speech'` preset (`16 kHz` mono, `24 kbps`,
+  `20 ms` frames, internal batching), per-packet `onPacket` callbacks (`data`,
+  `packetIndex`, `sampleOffset`, `duration`, `audioLevel`), automatic permission
+  and subscription management, single-active-stream protection (`OpusStreamError`),
+  and flush-aware `stream.stop()`.
+- `inspectOpusPacket()` RFC 6716 TOC header parser and upgraded `example/App.tsx`
+  (live Opus vs PCM16 bandwidth savings, zero-credential local packet check, and
+  optional `example/relay/` WebSocket transcription relay for inspect, xAI, and
+  Deepgram Flux modes).
 - Expo config plugin (`app.plugin.js`) to configure iOS `NSMicrophoneUsageDescription`
   and Android `RECORD_AUDIO` during `expo prebuild`.
 - Cross-platform `getPermissionsAsync()` and `requestPermissionsAsync()` methods.
