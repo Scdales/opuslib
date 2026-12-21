@@ -20,11 +20,58 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   s.prepare_command = <<-CMD
-    set -e
+    set -euo pipefail
     command -v cmake >/dev/null 2>&1 || {
       echo "Error: cmake is required to build opuslib. Install it with 'brew install cmake'." >&2
       exit 1
     }
+
+    CACHE_KEY="$(
+      {
+        xcrun --sdk iphoneos --show-sdk-version
+        xcrun --sdk iphoneos --show-sdk-build-version
+        xcrun --sdk iphonesimulator --show-sdk-version
+        xcrun --sdk iphonesimulator --show-sdk-build-version
+        xcrun --sdk iphoneos clang --version | sed -n '1p'
+        cmake --version | sed -n '1p'
+        shasum -a 256 Opuslib.podspec
+        (
+          cd ../opus-1.6.1
+          find . -type f \
+            ! -path './dnn/*_data.c' \
+            ! -path './tests/*' \
+            ! -path './doc/*' \
+            -print0 \
+            | LC_ALL=C sort -z \
+            | xargs -0 shasum -a 256
+        )
+      } | shasum -a 256 | awk '{print $1}'
+    )"
+
+    cache_valid=1
+    if [ "${OPUSLIB_FORCE_REBUILD:-0}" = "1" ] \
+      || [ ! -f opus-build/.cache-key ] \
+      || [ "$(cat opus-build/.cache-key)" != "$CACHE_KEY" ]; then
+      cache_valid=0
+    else
+      for f in \
+        opus-build/Opus.xcframework/Info.plist \
+        opus-build/Opus.xcframework/ios-arm64/libopus.a \
+        opus-build/Opus.xcframework/ios-arm64_x86_64-simulator/libopus.a \
+        opus-build/include/opus/opus.h \
+        opus-build/include/opus/opus_defines.h \
+        opus-build/include/opus/opus_multistream.h \
+        opus-build/include/opus/opus_projection.h \
+        opus-build/include/opus/opus_types.h; do
+        [ -f "$f" ] || { cache_valid=0; break; }
+      done
+    fi
+
+    if [ "$cache_valid" = "1" ]; then
+      echo "Opus.xcframework cache hit ($CACHE_KEY); skipping rebuild."
+      exit 0
+    fi
+
     rm -rf opus-build
     for platform in iphoneos iphonesimulator; do
       if [ "$platform" = iphoneos ]; then archs="arm64"; else archs="arm64;x86_64"; fi
@@ -46,6 +93,7 @@ Pod::Spec.new do |s|
       -library opus-build/iphoneos/libopus.a \
       -library opus-build/iphonesimulator/libopus.a \
       -output opus-build/Opus.xcframework
+    printf '%s\n' "$CACHE_KEY" > opus-build/.cache-key
   CMD
 
   s.vendored_frameworks = 'opus-build/Opus.xcframework'

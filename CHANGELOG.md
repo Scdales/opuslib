@@ -38,8 +38,14 @@ follows [Semantic Versioning](https://semver.org/).
   binary payloads to `Uint8Array`.
 - Mark `AudioConfig.packetDuration` optional/deprecated in favor of
   `framesPerCallback`, and default `dredDuration` to `0`.
-- Publish using an explicit `package.json` `files` allowlist and narrowed
-  `peerDependencies` minimums (`expo >= 54`, `react >= 18`, `react-native >= 0.76`).
+- Publish using an explicit `package.json` `files` allowlist, exclude unused
+  `opus-1.6.1/dnn/*_data.c` neural weights, tests, and docs from the npm tarball
+  (reducing packed size by ~85%), and narrow `peerDependencies` minimums
+  (`expo >= 54`, `react >= 18`, `react-native >= 0.76`).
+- Cache `ios/opus-build/Opus.xcframework` in `ios/Opuslib.podspec`
+  `prepare_command` keyed on podspec, Xcode SDK, and Opus source hashes so
+  repeated `pod install` runs skip redundant CMake builds (set
+  `OPUSLIB_FORCE_REBUILD=1` to force a rebuild).
 - Remove unused scaffold `OpuslibView` files, duplicate `ios/opus_ctl_helpers.{c,h}`,
   and `:tvos` from `ios/Opuslib.podspec`.
 

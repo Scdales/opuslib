@@ -130,8 +130,11 @@ defense-in-depth). The published package deliberately **includes** the vendored
 It deliberately **excludes**:
 
 - `example/`, `docs/`, `scripts/`, `.github/`
+- unused `opus-1.6.1/dnn/*_data.c` neural weights (`-DOPUS_DRED=OFF`), `opus-1.6.1/tests/`, and `opus-1.6.1/doc/` (retained in git for future DRED work)
 - local native build artifacts (`ios/opus-build/`, `android/.cxx/`, `android/build/`)
 - dev config dotfiles and internal files (`ROADMAP.md`, `CLAUDE.md`, `SECURITY.md`, test files)
+
+`ios/Opuslib.podspec` caches `ios/opus-build/Opus.xcframework` using a SHA-256 key (`ios/opus-build/.cache-key`) over the podspec, Xcode SDK versions, and Opus source files. Set `OPUSLIB_FORCE_REBUILD=1` before `pod install` to bypass the cache.
 
 Always run `npm run test:tarball` before publishing to audit the tarball contents.
 

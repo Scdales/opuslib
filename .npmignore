@@ -17,6 +17,9 @@ __tests__
 /android/.gradle/
 /android/local.properties
 /ios/opus-build/
+/opus-1.6.1/dnn/*_data.c
+/opus-1.6.1/tests/
+/opus-1.6.1/doc/
 /example/
 
 # Internal / maintainer-only material — not for the published package

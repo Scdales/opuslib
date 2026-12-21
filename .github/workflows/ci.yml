@@ -47,20 +47,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build vendored Opus and run C codec tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Unpack npm tarball to test published Opus sources
         run: |
-          cmake -S opus-1.6.1 -B /tmp/opus-host-build \
+          set -euo pipefail
+          rm -rf /tmp/packed-pkg && mkdir -p /tmp/packed-pkg
+          TARBALL="$(npm pack --quiet --ignore-scripts --pack-destination /tmp/packed-pkg)"
+          test -f "/tmp/packed-pkg/$TARBALL"
+          tar -xzf "/tmp/packed-pkg/$TARBALL" -C /tmp/packed-pkg
+
+      - name: Build vendored Opus from unpacked tarball and run C codec tests
+        run: |
+          PKG=/tmp/packed-pkg/package
+          cmake -S "$PKG/opus-1.6.1" -B /tmp/opus-host-build \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPUS_DRED=OFF \
             -DOPUS_BUILD_SHARED_LIBRARY=OFF \
             -DOPUS_BUILD_TESTING=OFF \
             -DOPUS_BUILD_PROGRAMS=OFF
           cmake --build /tmp/opus-host-build --target opus -j "$(nproc)"
-          cc -O2 -DNDEBUG -Wall -Wextra -I opus-1.6.1/include scripts/test-native-opus.c /tmp/opus-host-build/libopus.a -lm -o /tmp/test-native-opus
+          cc -O2 -DNDEBUG -Wall -Wextra -I "$PKG/opus-1.6.1/include" scripts/test-native-opus.c /tmp/opus-host-build/libopus.a -lm -o /tmp/test-native-opus
           /tmp/test-native-opus
 
-      - name: Build Android JNI libraries and check 16 KB alignment
+      - name: Build Android JNI libraries from unpacked tarball and check 16 KB alignment
         run: |
+          PKG=/tmp/packed-pkg/package
           NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
           if [ ! -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
             SDK_NDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk"
@@ -73,7 +87,7 @@ jobs:
             exit 1
           fi
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            cmake -S android/src/main/cpp -B "/tmp/android-$abi" \
+            cmake -S "$PKG/android/src/main/cpp" -B "/tmp/android-$abi" \
               -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
               -DANDROID_ABI="$abi" \
               -DANDROID_PLATFORM=android-24 \
@@ -94,20 +108,45 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build Opus XCFramework via podspec prepare_command
-        working-directory: ios
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Unpack npm tarball to test published iOS sources
         run: |
-          ruby -e '
-            spec = File.read("Opuslib.podspec")
-            cmd = spec[/s\.prepare_command\s*=\s*<<[~-]CMD\n(.*?)\n[ \t]*CMD[ \t]*$/m, 1]
-            abort("prepare_command not found") unless cmd
-            exec("bash", "-euo", "pipefail", "-c", cmd)
-          '
+          set -euo pipefail
+          rm -rf /tmp/packed-pkg && mkdir -p /tmp/packed-pkg
+          TARBALL="$(npm pack --quiet --ignore-scripts --pack-destination /tmp/packed-pkg)"
+          test -f "/tmp/packed-pkg/$TARBALL"
+          tar -xzf "/tmp/packed-pkg/$TARBALL" -C /tmp/packed-pkg
+
+      - name: Build Opus XCFramework via podspec prepare_command and verify cache hit
+        working-directory: /tmp/packed-pkg/package/ios
+        run: |
+          run_prepare() {
+            ruby -e '
+              spec = File.read("Opuslib.podspec")
+              cmd = spec[/s\.prepare_command\s*=\s*<<[~-]CMD\n(.*?)\n[ \t]*CMD[ \t]*$/m, 1]
+              abort("prepare_command not found") unless cmd
+              exec("bash", "-euo", "pipefail", "-c", cmd)
+            '
+          }
+          run_prepare
           test -f opus-build/Opus.xcframework/ios-arm64/libopus.a
           test -f opus-build/Opus.xcframework/ios-arm64_x86_64-simulator/libopus.a
+          test -f opus-build/include/opus/opus.h
+          test -f opus-build/.cache-key
+          MTIME_BEFORE="$(stat -f %m opus-build/Opus.xcframework/Info.plist)"
+          sleep 2
+          CACHE_OUTPUT="$(run_prepare)"
+          echo "$CACHE_OUTPUT"
+          echo "$CACHE_OUTPUT" | grep -q "cache hit"
+          MTIME_AFTER="$(stat -f %m opus-build/Opus.xcframework/Info.plist)"
+          test "$MTIME_BEFORE" = "$MTIME_AFTER"
 
       - name: Verify iOS Objective-C and Swift syntax
         run: |
+          PKG=/tmp/packed-pkg/package
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          clang -fsyntax-only -x objective-c -isysroot "$SDK" -target arm64-apple-ios15.1 -I opus-1.6.1/include -I ios ios/OpusCtlHelpers.m
-          swiftc -parse -target arm64-apple-ios15.1 -sdk "$SDK" ios/OpuslibModule.swift ios/AudioEngineManager.swift ios/AudioProcessor.swift ios/OpusEncoder.swift
+          clang -fsyntax-only -x objective-c -isysroot "$SDK" -target arm64-apple-ios15.1 -I "$PKG/opus-1.6.1/include" -I "$PKG/ios" "$PKG/ios/OpusCtlHelpers.m"
+          swiftc -parse -target arm64-apple-ios15.1 -sdk "$SDK" "$PKG/ios/OpuslibModule.swift" "$PKG/ios/AudioEngineManager.swift" "$PKG/ios/AudioProcessor.swift" "$PKG/ios/OpusEncoder.swift"
