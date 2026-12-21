@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
+### Migration Notes
+
+- **`AudioChunkEvent.data` and `OpusFrame.data` are now typed as `Uint8Array`** (matching what Expo Modules Core already emits at runtime on iOS and Android). If your TypeScript helper expects `ArrayBuffer` (for example `sendBinary(data: ArrayBuffer)`), widen its signature to `ArrayBuffer | Uint8Array` or pass `data.buffer`.
+- **Stereo (`channels: 2`) is now rejected** before native capture until interleaved stereo capture is implemented on both platforms.
+- **Minimum peer dependencies:** Expo SDK `54+` (SDK `56+` requires iOS `16.4+`), React `18+`, React Native `0.76+`.
+
 ### Added
 
 - `useOpusStream` React hook with the `'speech'` preset (`16 kHz` mono, `24 kbps`,
