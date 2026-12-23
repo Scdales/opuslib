@@ -9,6 +9,8 @@
 
 > **Requires an Expo Development Build (or bare React Native).** Because `opuslib` compiles vendored C/Swift/Kotlin code from Opus 1.6.1 source, it does not run in Expo Go.
 
+![opuslib live speech streaming preview](https://raw.githubusercontent.com/Scdales/opuslib/main/docs/assets/demo.gif)
+
 ```tsx
 import { useOpusStream } from 'opuslib';
 
@@ -35,12 +37,18 @@ See the runnable [example app](example/App.tsx) (live Opus vs PCM16 byte counter
 | React | `18+` | Tested against `19.3` |
 | iOS | `15.1+` | `Opus.xcframework` (`arm64` device + `arm64`/`x86_64` simulator); requires `cmake` (`brew install cmake`) |
 | Android | API `24+` | `arm64-v8a`, `armeabi-v7a`, `x86_64` with 16 KB ELF alignment |
-| Web | Not supported | JS stub throws an explicit unsupported error |
+| Web | Not supported | JS stub throws an explicit `UNSUPPORTED_PLATFORM` error |
 
----
-## Story
+### Compatible Voice AI & Speech-to-Text Receivers
 
-Created as I had a need for real-time voice communication in a React Native app. Figured it could be useful to share with the community as it's a popular format for moving realtime audio over the internet!
+`opuslib` emits one complete, independently decodable raw RFC 6716 Opus packet per `onPacket` callback.
+
+| Receiver | Expected Format | Status with `opuslib` |
+| --- | --- | --- |
+| [xAI Streaming STT](https://docs.grok.com/developers/model-capabilities/audio/speech-to-text#opus-streaming) | Raw Opus packets over binary WebSocket (`encoding=opus`) | Ready out of the box (included in [example/relay](example/relay/README.md)) |
+| [Deepgram Flux](https://developers.deepgram.com/docs/flux/quickstart) | Raw Opus packets on `/v2/listen` (`encoding=opus&sample_rate=16000`) | Ready out of the box (included in [example/relay](example/relay/README.md)) |
+| [Amazon Transcribe Streaming](https://docs.aws.amazon.com/transcribe/latest/APIReference/API_streaming_StartStreamTranscription.html) | `ogg-opus` container stream | Requires Ogg Opus framing (planned) |
+| [Google Speech-to-Text V2](https://docs.cloud.google.com/speech-to-text/docs/reference/rest/v2/projects.locations.recognizers) | `OGG_OPUS` or `WEBM_OPUS` | Requires Ogg Opus framing (planned) |
 
 ---
 
@@ -48,43 +56,17 @@ Created as I had a need for real-time voice communication in a React Native app.
 
 - **Opus 1.6.1** - Latest codec version compiled from the [official source](https://opus-codec.org/downloads/)
 - **`useOpusStream` hook** - Speech preset (16 kHz mono, 24 kbps, 20 ms), automatic permission handling, per-packet callbacks, and flush-aware `stop()`
-- **Low Latency** - Real-time encoding with minimal overhead
-- **Native Performance** - Direct C/C++ integration, no JavaScript encoding
-- **Thread-safe encoding** - Capture and Opus encoding run on separate threads, so the real-time audio thread is never blocked
-- **Audio level metering** - Optional per-frame level (0.0-1.0) via `enableAudioLevel`
-- **Lifecycle events** - `audioStarted` / `audioEnd` with session metadata, plus flush-on-stop so no trailing audio is lost
-- **High Quality** - 24kbps achieves excellent speech quality (~91% smaller than 16 kHz mono PCM16)
-- **Cross-Platform** - iOS and Android with a consistent API
-- **Zero Dependencies** - Self-contained with vendored Opus source
-- **Configurable** - Bitrate, sample rate, frame size, frame batching
-- **Event-Based** - Stream encoded audio chunks via events or the `useOpusStream` hook
-
-### Why Opus 1.6.1?
-
-Opus is the gold standard for real-time voice applications:
-- **Better compression** than AAC, MP3, or Vorbis at low bitrates
-- **Lower latency** than other codecs (as low as 5ms)
-- **Royalty-free** and open source
-- **Internet standard** (RFC 6716) used by Discord, WhatsApp, WebRTC
+- **Thread-safe native encoding** - Capture and Opus encoding run on separate threads, keeping the real-time audio thread unblocked
+- **High compression, low latency** - 24 kbps speech is ~91% smaller than 16 kHz mono PCM16 with 20 ms frames
+- **Audio level metering** - Optional per-frame level (0.0-1.0) via `enableAudioLevel` and periodic RMS/peak `amplitude` events
+- **Lifecycle events & flush-on-stop** - `audioStarted` (including encoder `preSkip`) and `audioEnd` with session counts so trailing audio is not lost
+- **Zero JS dependencies** - Self-contained with vendored Opus source and an Expo config plugin
 
 ---
 
 ## Installation
 
-```bash
-# Using npm
-npm install opuslib
-
-# Using yarn
-yarn add opuslib
-
-# Using pnpm
-pnpm add opuslib
-```
-
-### Additional Setup
-
-#### For Expo Projects
+### Expo Projects
 
 ```bash
 npx expo install opuslib
@@ -116,13 +98,40 @@ Then rebuild your native projects:
 npx expo prebuild
 ```
 
-#### For React Native CLI
+#### EAS Build (iOS `cmake` setup)
+
+iOS builds compile the vendored Opus 1.6.1 source into `Opus.xcframework` using `cmake` (locally via `brew install cmake`, and cached automatically across repeat `pod install` runs). Because EAS Build macOS images do not always preinstall `cmake`, add an `eas-build-pre-install` hook to your app:
+
+1. In your app's `package.json`:
+
+   ```json
+   {
+     "scripts": {
+       "eas-build-pre-install": "./eas-build-pre-install.sh"
+     }
+   }
+   ```
+
+2. Create `eas-build-pre-install.sh` at your project root and run `chmod +x eas-build-pre-install.sh`:
+
+   ```bash
+   #!/usr/bin/env bash
+   set -euo pipefail
+
+   if [ "${EAS_BUILD_PLATFORM:-}" = "ios" ] && ! command -v cmake >/dev/null 2>&1; then
+     HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake
+   fi
+   ```
+
+Set `OPUSLIB_FORCE_REBUILD=1` before `pod install` if you ever want to bypass the local `Opus.xcframework` cache.
+
+### Bare React Native
 
 ```bash
-# iOS
+npm install opuslib
+# iOS (requires cmake via `brew install cmake`)
 cd ios && pod install && cd ..
-
-# Android - no additional steps needed
+# Android: no additional steps needed
 ```
 
 ---
@@ -151,7 +160,8 @@ function Recorder({ socket }: { socket: WebSocket }) {
 }
 ```
 
-### Low-Level Event API
+<details>
+<summary><strong>Low-Level Event API (outside React)</strong></summary>
 
 The default export (`Opuslib`) remains available if you prefer managing subscriptions outside React:
 
@@ -209,6 +219,8 @@ async function stopRecording() {
 }
 ```
 
+</details>
+
 ---
 
 ## API Reference
@@ -252,7 +264,7 @@ Attempting to start a second concurrent stream rejects with an `OpusStreamError`
 
 ### Helper: `inspectOpusPacket(packet: Uint8Array)`
 
-Parses the RFC 6716 Table-of-Contents (TOC) byte of a raw Opus packet without needing a decoder:
+Validates RFC 6716 framing and parses the Table-of-Contents (TOC) header of a raw Opus packet without needing a decoder:
 
 ```typescript
 import { inspectOpusPacket } from 'opuslib';
@@ -261,7 +273,8 @@ const info = inspectOpusPacket(packet.data);
 // { config, mode: 'silk' | 'hybrid' | 'celt', bandwidth, channels: 1 | 2, frameDurationMs, frameCount, durationMs, byteLength }
 ```
 
-### Low-Level Methods
+<details>
+<summary><strong>Low-Level Methods &amp; Event Payloads</strong></summary>
 
 #### `getPermissionsAsync(): Promise<PermissionResponse>` / `requestPermissionsAsync(): Promise<PermissionResponse>`
 
@@ -276,13 +289,10 @@ interface PermissionResponse {
 }
 ```
 
----
-
 #### `startStreaming(config: AudioConfig): Promise<void>`
 
-Start audio capture and Opus encoding.
+Start audio capture and Opus encoding. Throws `RangeError` for invalid config, or a coded native error (`ALREADY_STREAMING`, `PERMISSION_DENIED`, `INVALID_AUDIO_CONFIG`, `AUDIO_CAPTURE_ERROR`, `OPUS_ENCODING_ERROR`).
 
-**Parameters:**
 ```typescript
 interface AudioConfig {
   sampleRate: number;               // Sample rate in Hz (8000, 12000, 16000, 24000, 48000)
@@ -304,246 +314,23 @@ interface AudioConfig {
 }
 ```
 
-> **Backward compatibility:** `packetDuration` remains accepted as an optional field. `framesPerCallback`, `enableAudioLevel`, and `iosAudioSession` are optional.
+#### `stopStreaming(): Promise<void>` / `pauseStreaming(): void` / `resumeStreaming(): void`
 
-**Recommended Settings for Speech:**
-```typescript
-{
-  sampleRate: 16000,     // 16 kHz - optimal for speech
-  channels: 1,           // Mono
-  bitrate: 24000,        // 24 kbps - clear speech quality
-  frameSize: 20,         // 20ms - standard for real-time
-  framesPerCallback: 5,  // 5 independent 20ms packets per callback
-}
-```
+Stop capture and release resources, or pause/resume while keeping capture resources allocated.
 
-**Throws:** `RangeError` for invalid config, or native coded error (`ALREADY_STREAMING`, `PERMISSION_DENIED`, `INVALID_AUDIO_CONFIG`, `AUDIO_CAPTURE_ERROR`, `OPUS_ENCODING_ERROR`).
+#### Events
 
----
+- **`audioChunk`** (`AudioChunkEvent`): `{ data: Uint8Array, frames: OpusFrame[], timestamp: number, sequenceNumber: number, duration: number, frameCount: number }`. Each `OpusFrame` is `{ data: Uint8Array, audioLevel?: number }` containing one independently decodable Opus packet. Frames are never concatenated. With the default `framesPerCallback` of `1`, `data === frames[0].data`.
+- **`audioStarted`** (`AudioStartedEvent`): `{ timestamp, sampleRate, channels, bitrate, frameSize, preSkip }`. Emitted once when capture begins; `preSkip` is the encoder lookahead in samples.
+- **`audioEnd`** (`AudioEndEvent`): `{ timestamp, totalDuration, totalPackets, totalFrames, totalCallbacks }`. Emitted once on stop after the final partial frame is silence-padded and flushed (`totalPackets` is a deprecated alias for `totalCallbacks`).
+- **`amplitude`** (`AmplitudeEvent`): `{ rms, peak, timestamp }` (requires `enableAmplitudeEvents: true`; auto-enabled by `useOpusStream` when `onAmplitude` is provided).
+- **`error`** (`ErrorEvent`): `{ code, message }`.
 
-#### `stopStreaming(): Promise<void>`
-
-Stop audio capture and encoding, release resources.
+</details>
 
 ---
 
-#### `pauseStreaming(): void`
-
-Pause audio capture (keeps resources allocated). Call `resumeStreaming()` to continue.
-
----
-
-#### `resumeStreaming(): void`
-
-Resume audio capture after calling `pauseStreaming()`.
-
----
-
-### Events
-
-#### `audioChunk`
-
-Emitted when an encoded Opus packet is ready.
-
-```typescript
-Opuslib.addListener('audioChunk', (event: AudioChunkEvent) => {
-  // event.data: Uint8Array - First frame's Opus packet (back-compat; = frames[0].data)
-  // event.frames: OpusFrame[] - Independent Opus packets (one per encoded frame)
-  // event.timestamp: number - Capture timestamp in milliseconds
-  // event.sequenceNumber: number - Event sequence number (starts at 0)
-  // event.duration: number - Total duration in ms (frameSize * frameCount)
-  // event.frameCount: number - Number of frames in this event
-
-  // Each frame is an independent, decodable Opus packet:
-  for (const frame of event.frames) {
-    websocket.send(frame.data);
-    // frame.audioLevel?: number - present only when enableAudioLevel is true
-  }
-});
-```
-
-**Event Data:**
-```typescript
-interface OpusFrame {
-  data: Uint8Array;          // Independent Opus packet (one opus_encode() output, own TOC byte)
-  audioLevel?: number;       // Per-frame level 0.0-1.0 (only when enableAudioLevel is true)
-}
-
-interface AudioChunkEvent {
-  data: Uint8Array;          // First frame's packet, kept for backward compatibility (= frames[0].data)
-  frames: OpusFrame[];       // Independent Opus packets (single entry unless framesPerCallback > 1)
-  timestamp: number;         // Milliseconds since epoch
-  sequenceNumber: number;    // Incrementing event counter
-  duration: number;          // Total duration in ms (frameSize * frameCount)
-  frameCount: number;        // Number of Opus frames (= frames.length)
-}
-```
-
-> With the default `framesPerCallback` of 1, `frames` has a single entry and
-> `data === frames[0].data`, so existing `event.data` consumers are unaffected.
-> Frames are **never** concatenated — each is independently decodable.
-
----
-
-#### `audioStarted`
-
-Emitted once when streaming starts. Carries the active config and the Opus
-encoder `preSkip` (lookahead) so a decoder knows how many samples to skip at the
-beginning of the stream.
-
-```typescript
-Opuslib.addAudioStartedListener((event: AudioStartedEvent) => {
-  console.log(`Started: ${event.sampleRate}Hz, preSkip=${event.preSkip}`);
-});
-// or: Opuslib.addListener('audioStarted', (event) => { ... })
-```
-
-**Event Data:**
-```typescript
-interface AudioStartedEvent {
-  timestamp: number;   // Milliseconds since epoch
-  sampleRate: number;  // Actual sample rate in Hz
-  channels: number;    // Number of channels
-  bitrate: number;     // Configured bitrate in bits/second
-  frameSize: number;   // Frame duration in milliseconds
-  preSkip: number;     // Encoder lookahead in samples (decoder should skip these)
-}
-```
-
----
-
-#### `audioEnd`
-
-Emitted once when streaming stops, after the final buffered audio has been
-flushed (the trailing partial frame is padded with silence so no audio is lost).
-
-```typescript
-Opuslib.addAudioEndListener((event: AudioEndEvent) => {
-  console.log(`Ended: ${event.totalDuration}ms, ${event.totalFrames} frames`);
-});
-// or: Opuslib.addListener('audioEnd', (event) => { ... })
-```
-
-**Event Data:**
-```typescript
-interface AudioEndEvent {
-  timestamp: number;       // Milliseconds since epoch
-  totalDuration: number;   // Total session duration in milliseconds
-  totalPackets: number;    // Deprecated alias for totalCallbacks
-  totalFrames: number;     // Total Opus frames encoded and emitted during the session
-  totalCallbacks: number;  // Total audioChunk callbacks emitted during the session
-}
-```
-
----
-
-#### `amplitude`
-
-Emitted periodically with audio amplitude data (requires `enableAmplitudeEvents: true`).
-
-```typescript
-Opuslib.addAmplitudeListener((event: AmplitudeEvent) => {
-  // event.rms: number - Root mean square amplitude (0.0 - 1.0)
-  // event.peak: number - Peak amplitude (0.0 - 1.0)
-  // event.timestamp: number - Milliseconds since epoch
-});
-```
-
-**Event Data:**
-```typescript
-interface AmplitudeEvent {
-  rms: number;       // RMS amplitude (useful for average volume)
-  peak: number;      // Peak amplitude (useful for clipping detection)
-  timestamp: number; // Milliseconds since epoch
-}
-```
-
----
-
-#### `error`
-
-Emitted when an error occurs during recording.
-
-```typescript
-Opuslib.addErrorListener((event: ErrorEvent) => {
-  console.error(`Error: ${event.message}`);
-});
-```
-
-**Event Data:**
-```typescript
-interface ErrorEvent {
-  code: string;      // Error code (e.g., "AUDIO_CAPTURE_ERROR", "OPUS_ENCODING_ERROR")
-  message: string;   // Human-readable error message
-}
-```
-
----
-
-## Platform Notes
-
-### iOS
-
-- **Minimum iOS Version:** 15.1+. Apps on Expo SDK 56 or later need iOS 16.4+, because Expo SDK 56 raised its own minimum.
-- **Audio Session:** Defaults to the `record` category with `measurement` mode (pure recording, system audio processing disabled). Override it per-session with the optional `iosAudioSession` config — e.g. for simultaneous playback or Bluetooth/speaker routing:
-  ```typescript
-  await Opuslib.startStreaming({
-    sampleRate: 24000, channels: 1, bitrate: 24000, frameSize: 20, framesPerCallback: 5,
-    iosAudioSession: {
-      category: 'playAndRecord',           // record + play at the same time
-      mode: 'default',                     // enable AGC / echo cancellation
-      options: ['defaultToSpeaker', 'allowBluetooth'],
-    },
-  });
-  ```
-
-  | `category` | Behavior |
-  |------------|----------|
-  | `record` | Pure recording (default) |
-  | `playAndRecord` | Record and play simultaneously |
-  | `playback` | Playback only |
-  | `ambient` | Mix with other audio without interrupting it |
-
-  | `mode` | Behavior |
-  |--------|----------|
-  | `measurement` | Disable system audio processing (default) |
-  | `default` | Enable AGC, echo cancellation, etc. |
-  | `voiceChat` | Optimized for voice calls |
-  | `spokenAudio` | Optimized for spoken content |
-
-  | `options[]` | Behavior |
-  |-------------|----------|
-  | `mixWithOthers` | Allow mixing with other audio apps |
-  | `defaultToSpeaker` | Route to speaker instead of earpiece |
-  | `allowBluetooth` | Allow Bluetooth HFP devices |
-  | `allowAirPlay` | Allow AirPlay output |
-  | `allowBluetoothA2DP` | Allow Bluetooth A2DP (high-quality audio) |
-- **Permissions:** Add to `app.json`:
-  ```json
-  {
-    "expo": {
-      "ios": {
-        "infoPlist": {
-          "NSMicrophoneUsageDescription": "This app needs microphone access to record audio."
-        }
-      }
-    }
-  }
-  ```
-
-### Android
-
-- **Minimum SDK:** API 24 (Android 7.0)
-- **Permissions:** Automatically added to manifest via library manifest merge (and Expo config plugin). Request at runtime:
-  ```typescript
-  import Opuslib from 'opuslib';
-
-  const { granted } = await Opuslib.requestPermissionsAsync();
-  ```
-
----
-
-## Platform Support & Capabilities
+## Platform Notes & Capabilities
 
 | Capability | iOS | Android | Web |
 | --- | --- | --- | --- |
@@ -555,68 +342,44 @@ interface ErrorEvent {
 | Stereo capture (`channels: 2`) | Rejected | Rejected | Not supported |
 | DRED packet recovery (`dredDuration`) | Disabled (`-DOPUS_DRED=OFF`) | Disabled (`-DOPUS_DRED=OFF`) | Not supported |
 
-**Minimum requirements:** Expo SDK 54+ (Expo SDK 56+ requires iOS 16.4+), React Native 0.76+, iOS 15.1+, Android API 24+.
+### iOS `AVAudioSession` Configuration
 
----
-
-## Troubleshooting
-
-### iOS: "Microphone permission not granted"
-
-Add `NSMicrophoneUsageDescription` to your `Info.plist` or `app.json`:
-
-```json
-{
-  "expo": {
-    "ios": {
-      "infoPlist": {
-        "NSMicrophoneUsageDescription": "We need microphone access to record audio."
-      }
-    }
-  }
-}
-```
-
-### Android: "Microphone permission not granted"
-
-Request permission at runtime:
+Defaults to `record` category with `measurement` mode (pure recording, system audio processing disabled). Override it per session with `iosAudioSession` for simultaneous playback, echo cancellation, or Bluetooth/speaker routing:
 
 ```typescript
-import Opuslib from 'opuslib';
-
-const { granted } = await Opuslib.requestPermissionsAsync();
+await Opuslib.startStreaming({
+  sampleRate: 24000, channels: 1, bitrate: 24000, frameSize: 20, framesPerCallback: 5,
+  iosAudioSession: {
+    category: 'playAndRecord',
+    mode: 'default',
+    options: ['defaultToSpeaker', 'allowBluetooth'],
+  },
+});
 ```
 
-### Build Errors on iOS
+- **Categories:** `record` (default), `playAndRecord`, `playback`, `ambient`
+- **Modes:** `measurement` (default), `default`, `voiceChat`, `spokenAudio`
+- **Options:** `mixWithOthers`, `defaultToSpeaker`, `allowBluetooth`, `allowAirPlay`, `allowBluetoothA2DP`
 
-Clean and reinstall pods:
+<details>
+<summary><strong>Troubleshooting &amp; Technical Details</strong></summary>
 
-```bash
-cd ios
-rm -rf Pods Podfile.lock opus-build
-pod install
-cd ..
-```
+### Troubleshooting
 
-### Build Errors on Android
+- **iOS "Microphone permission not granted":** Configure the `opuslib` config plugin in `app.json` (or add `NSMicrophoneUsageDescription` to `Info.plist`) and run `npx expo prebuild`.
+- **Android "Microphone permission not granted":** Call `Opuslib.requestPermissionsAsync()` (or use `useOpusStream`, which requests permission automatically).
+- **iOS build errors:** Clean and reinstall pods:
+  ```bash
+  cd ios && rm -rf Pods Podfile.lock opus-build && pod install && cd ..
+  ```
+- **Android build errors:** Clean Gradle and CMake caches:
+  ```bash
+  cd android && ./gradlew clean && rm -rf .cxx build && cd ..
+  ```
 
-Clean Gradle caches:
+### Architecture
 
-```bash
-cd android
-./gradlew clean
-rm -rf .cxx build
-cd ..
-```
-
----
-
-## Technical Details
-
-Capture and encoding run on **separate threads**. The capture thread only reads
-PCM, converts it, and copies the samples onto a dedicated serial encoding
-thread; all Opus encoder state and `opus_encode()` calls happen there. This
-keeps the real-time audio thread unblocked and avoids encoding on it.
+Capture and encoding run on **separate threads**. The capture thread only reads PCM, converts it, and copies the samples onto a dedicated serial encoding thread; all Opus encoder state and `opus_encode()` calls happen there so the real-time audio thread is never blocked.
 
 ```
 Capture thread                      Encoding thread (serial)
@@ -628,91 +391,34 @@ Capture thread                      Encoding thread (serial)
   |  (stop) ------------- flush ---> pad silence + encode tail -> emit audioEnd
 ```
 
-**iOS:**
-- AVAudioEngine for audio capture (48kHz PCM)
-- Custom resampler (48kHz → 16kHz)
-- Dedicated serial `DispatchQueue` for Opus encoding and event dispatch
-- Opus 1.6.1 encoder (native C via Swift)
-- Objective-C wrapper for CTL operations
-- Event emission via Expo modules
+- **iOS:** `AVAudioEngine` capture (48 kHz PCM), `AVAudioConverter` resampling, serial `DispatchQueue`, statically linked `Opus.xcframework` (`iphoneos` `arm64` + `iphonesimulator` `arm64`/`x86_64`), Obj-C CTL bridge.
+- **Android:** `AudioRecord` capture, dedicated `HandlerThread`, JNI wrapper (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with 16 KB ELF LOAD alignment.
+- **CMake flags:** `-DCMAKE_BUILD_TYPE=Release -DOPUS_DRED=OFF -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF`.
 
-**Android:**
-- AudioRecord for audio capture (16kHz PCM)
-- Dedicated `HandlerThread` for Opus encoding and event dispatch
-- JNI wrapper for Opus 1.6.1 C library
-- Event emission via Expo modules
-
-### Opus Build Configuration
-
-The module compiles Opus 1.6.1 from source with the following CMake flags:
-
-```cmake
--DCMAKE_BUILD_TYPE=Release
--DOPUS_DRED=OFF                    # DRED disabled (future feature)
--DOPUS_BUILD_SHARED_LIBRARY=OFF    # Static linking
--DOPUS_BUILD_TESTING=OFF           # No tests
--DOPUS_BUILD_PROGRAMS=OFF          # No CLI tools
-```
-
-**iOS:** Built as `Opus.xcframework` (`iphoneos` arm64 + `iphonesimulator` arm64/x86_64). Requires `cmake` on the build host (`brew install cmake`).
-**Android:** Built for `arm64-v8a`, `armeabi-v7a`, and `x86_64` with 16 KB ELF LOAD alignment.
+</details>
 
 ---
 
 ## Contributing
 
-Contributions are welcome! Please read our [Contributing Guidelines](CONTRIBUTING.md) before submitting PRs.
-
-### Development Setup
+Contributions are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting PRs.
 
 ```bash
-# Clone the repository
-git clone https://github.com/scdales/opuslib.git
+git clone https://github.com/Scdales/opuslib.git
 cd opuslib
-
-# Install dependencies
 npm install
-
-# Build TypeScript
 npm run build
-
-# Run example app
-cd example
-npm install
-npx expo run:ios    # or run:android
-```
-
-### Running Tests
-
-```bash
 npm test
 ```
-
----
 
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
 
-This package vendors the official [Opus 1.6.1](https://opus-codec.org/) C source tree under `opus-1.6.1/`, which is licensed under the BSD-3-Clause license. See [opus-1.6.1/COPYING](opus-1.6.1/COPYING) for full copyright and patent grant notices.
-
----
-
-## Credits
-
-- **Opus Codec** - [opus-codec.org](https://opus-codec.org/)
-- **Expo Modules** - [docs.expo.dev](https://docs.expo.dev/modules/)
-
----
+This package vendors the official [Opus 1.6.1](https://opus-codec.org/) C source tree under `opus-1.6.1/`, licensed under the BSD-3-Clause license. See [opus-1.6.1/COPYING](opus-1.6.1/COPYING) for full copyright and patent grant notices.
 
 ## Support
 
-- 📧 **Email:** `opuslib@outlook.com`
-- 🐛 **Issues:** [GitHub Issues](https://github.com/scdales/opuslib/issues)
-- 💬 **Discussions:** [GitHub Discussions](https://github.com/scdales/opuslib/discussions)
-
----
-
-## Acknowledgments
-
-Special thanks to the Opus development team for creating an exceptional codec, and the Expo team for their awesome module framework.
+- **Issues:** [GitHub Issues](https://github.com/Scdales/opuslib/issues)
+- **Discussions:** [GitHub Discussions](https://github.com/Scdales/opuslib/discussions)
+- **Email:** `opuslib@outlook.com`

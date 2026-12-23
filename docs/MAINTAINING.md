@@ -12,7 +12,7 @@ encoding for React Native and Expo apps on iOS and Android.
 The defining characteristic of this package is that it **vendors the full Opus
 1.6 C source tree** (`opus-1.6.1/`) and **compiles it from source at install /
 build time** on each platform. There is no precompiled binary and no runtime
-dependency on a system Opus library — the consuming app builds Opus as a static
+dependency on a system Opus library: the consuming app builds Opus as a static
 library as part of its native build.
 
 - **iOS:** the CocoaPods `prepare_command` in `ios/Opuslib.podspec` runs CMake
@@ -97,7 +97,7 @@ npm run open:android
 cd android && ./gradlew clean && rm -rf .cxx build
 ```
 
-`npm test` runs a Jest unit suite (`src/__tests__/`) over the JS/TS wrapper —
+`npm test` runs a Jest unit suite (`src/__tests__/`) over the JS/TS wrapper:
 native-module delegation, event-subscription routing, and the web stub. It runs
 under the `jest-expo/ios` preset (native platform resolution) with `expo`
 mocked, so no native binary or device is required; config lives in
@@ -140,10 +140,23 @@ Always run `npm run test:tarball` before publishing to audit the tarball content
 
 ## Versioning & release
 
-Releases are maintainer-only and currently manual. The version lives in
-`package.json` and is read by the iOS podspec; the Android `versionName` /
-`versionCode` in `build.gradle` are tracked separately — keep them in sync when
-cutting a release.
+Releases are published automatically via `.github/workflows/release.yml` using
+npm Trusted Publishing (OIDC) with `--provenance` whenever a `v*` tag is pushed.
+
+### One-time npm Trusted Publisher setup
+
+On npmjs.com, open `opuslib` -> **Settings** -> **Trusted Publisher** -> **Add a trusted publisher** -> **GitHub Actions**:
+
+- **Owner:** `Scdales`
+- **Repository:** `opuslib`
+- **Workflow filename:** `release.yml`
+- **Environment:** (leave blank unless you configure a GitHub Environment)
+
+### Cutting a release
+
+The version lives in `package.json` and is read by the iOS podspec; Android's
+`version`, `versionName`, and `versionCode` in `android/build.gradle` are tracked
+separately and validated by `release.yml` before publishing.
 
 ```bash
 nvm use
@@ -152,11 +165,14 @@ npm run prepare
 CI=true npm test
 npm run test:tarball
 
-# bump version in package.json and android/build.gradle, update CHANGELOG.md
-git tag v0.x.x
-git push --tags
-npm publish                 # prepare runs automatically
+# bump version in package.json, package-lock.json, and android/build.gradle, update CHANGELOG.md
+git tag -a v0.x.x -m "Release v0.x.x"
+git push origin v0.x.x
 ```
+
+For manual publishing fallback, run `npm publish` locally after the verification
+checks above. Prerelease tags containing `-` (for example `v0.4.0-rc.1`) are
+automatically published under the `next` dist-tag instead of `latest`.
 
 Keep `android/build.gradle` (`version`, `versionName`, `versionCode`) and
 `CHANGELOG.md` aligned with `package.json` on every release.
@@ -170,14 +186,14 @@ To move to a newer Opus release:
    gradle).
 2. Re-verify the CMake flags (`OPUS_DRED`, `OPUS_BUILD_SHARED_LIBRARY`,
    `OPUS_BUILD_TESTING`, `OPUS_BUILD_PROGRAMS`) still exist and behave the same.
-3. Rebuild and re-run the full manual device check on both platforms — the C ABI
+3. Rebuild and re-run the full manual device check on both platforms: the C ABI
    surface used by the JNI/Swift wrappers can shift between releases.
 4. Update the version references in `README.md` and `src/index.ts` doc comments.
 
 ## Key files when debugging
 
-- `ios/OpusEncoder.swift`, `ios/AudioEngineManager.swift` — capture + encode loop
-- `ios/OpusCtlHelpers.h`, `ios/OpusCtlHelpers.m` — Opus CTL bridging
-- `android/.../OpusEncoder.kt`, `AudioRecordManager.kt` — capture + encode loop
-- `android/src/main/cpp/opus_jni_wrapper.cpp` — JNI ↔ Opus C boundary
-- `src/Opuslib.types.ts` — the contract shared across all platforms
+- `ios/OpusEncoder.swift`, `ios/AudioEngineManager.swift`: capture + encode loop
+- `ios/OpusCtlHelpers.h`, `ios/OpusCtlHelpers.m`: Opus CTL bridging
+- `android/.../OpusEncoder.kt`, `AudioRecordManager.kt`: capture + encode loop
+- `android/src/main/cpp/opus_jni_wrapper.cpp`: JNI <-> Opus C boundary
+- `src/Opuslib.types.ts`: the contract shared across all platforms
