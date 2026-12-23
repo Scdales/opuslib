@@ -6,6 +6,18 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+### Changed
+
+- Refreshed `README.md` with an animated live speech streaming preview, a
+  compatible Voice AI / STT receivers matrix, an EAS Build iOS `cmake` setup
+  guide, and collapsible low-level API and troubleshooting sections.
+- Deduplicated and expanded `package.json` npm discovery keywords.
+- Upgraded CI workflows to `actions/checkout@v6`, `actions/setup-node@v6`, and
+  `macos-latest`, and added tag-triggered npm provenance publishing and
+  Dependabot configuration.
+
 ## [0.3.0] - 2026-12-21
 
 ### Migration Notes
