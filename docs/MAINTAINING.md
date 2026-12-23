@@ -51,7 +51,7 @@ opuslib/
 ├── example/              # Local Expo app for manual testing (NOT published)
 ├── build/                # Compiled TS output (generated; published, gitignored)
 ├── scripts/              # Native codec tests, JNI alignment & tarball checks (NOT published)
-├── .github/              # CI workflow and issue/PR templates (NOT published)
+├── .github/              # CI/release workflows, Dependabot, and issue/PR templates (NOT published)
 ├── README.md             # User-facing documentation (published)
 ├── CHANGELOG.md          # Release history (published)
 ├── CONTRIBUTING.md       # Contributor guide (published)
@@ -154,18 +154,23 @@ On npmjs.com, open `opuslib` -> **Settings** -> **Trusted Publisher** -> **Add a
 
 ### Cutting a release
 
-The version lives in `package.json` and is read by the iOS podspec; Android's
+The version lives in `package.json` and is read by the iOS podspec. Android's
 `version`, `versionName`, and `versionCode` in `android/build.gradle` are tracked
-separately and validated by `release.yml` before publishing.
+separately; `release.yml` validates `version` and `versionName` against the git
+tag, while `versionCode` must be incremented manually.
 
 ```bash
 nvm use
+
+# 1. Bump version in package.json, package-lock.json, and android/build.gradle
+#    (including versionCode), and update CHANGELOG.md.
+# 2. Verify locally:
 npm run lint
 npm run prepare
 CI=true npm test
 npm run test:tarball
 
-# bump version in package.json, package-lock.json, and android/build.gradle, update CHANGELOG.md
+# 3. Commit, merge/push to main, then tag the release commit:
 git tag -a v0.x.x -m "Release v0.x.x"
 git push origin v0.x.x
 ```

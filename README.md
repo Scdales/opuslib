@@ -368,9 +368,9 @@ await Opuslib.startStreaming({
 
 - **iOS "Microphone permission not granted":** Configure the `opuslib` config plugin in `app.json` (or add `NSMicrophoneUsageDescription` to `Info.plist`) and run `npx expo prebuild`.
 - **Android "Microphone permission not granted":** Call `Opuslib.requestPermissionsAsync()` (or use `useOpusStream`, which requests permission automatically).
-- **iOS build errors:** Clean and reinstall pods:
+- **iOS build errors:** Clean pods and force-rebuild `Opus.xcframework`:
   ```bash
-  cd ios && rm -rf Pods Podfile.lock opus-build && pod install && cd ..
+  cd ios && rm -rf Pods Podfile.lock && OPUSLIB_FORCE_REBUILD=1 pod install && cd ..
   ```
 - **Android build errors:** Clean Gradle and CMake caches:
   ```bash
