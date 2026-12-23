@@ -58,7 +58,10 @@
     "opus-codec",
     "Opus Codec"
   ],
-  "repository": "https://github.com/Scdales/opuslib",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Scdales/opuslib.git"
+  },
   "bugs": {
     "url": "https://github.com/Scdales/opuslib/issues"
   },
