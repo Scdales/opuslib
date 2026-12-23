@@ -3,6 +3,9 @@ import AVFoundation
 
 public class OpuslibModule: Module {
   private let stateLock = NSLock()
+  private let encoderLock = NSLock()
+  private var encoderSessions: [Int: PcmEncoderSession] = [:]
+  private var nextEncoderHandle: Int = 1
   private var audioEngineManager: AudioEngineManager?
   private var isStreaming = false
   private var isStarting = false
@@ -39,14 +42,37 @@ public class OpuslibModule: Module {
       self.resumeStreaming()
     }
 
+    Function("createEncoder") { (config: OpusEncoderConfigRecord) throws -> [String: Any] in
+      return try self.createEncoderSession(config: config)
+    }
+
+    Function("encodeEncoder") { (handle: Int, pcmBytes: Data) throws -> [[String: Any]] in
+      return try self.encodeEncoderSession(handle: handle, pcmBytes: pcmBytes)
+    }
+
+    Function("finishEncoder") { (handle: Int) throws -> [[String: Any]] in
+      return try self.finishEncoderSession(handle: handle)
+    }
+
+    Function("cancelEncoder") { (handle: Int) in
+      self.cancelEncoderSession(handle: handle)
+    }
+
     OnDestroy {
       self.stopStreamingSync()
+      self.cancelAllEncoderSessions()
     }
   }
 
   private func withStateLock<T>(_ body: () -> T) -> T {
     stateLock.lock()
     defer { stateLock.unlock() }
+    return body()
+  }
+
+  private func withEncoderLock<T>(_ body: () -> T) -> T {
+    encoderLock.lock()
+    defer { encoderLock.unlock() }
     return body()
   }
 
@@ -270,6 +296,76 @@ public class OpuslibModule: Module {
     manager?.resume()
   }
 
+  private func createEncoderSession(config: OpusEncoderConfigRecord) throws -> [String: Any] {
+    let session = try PcmEncoderSession(config: config)
+    let handle: Int = withEncoderLock {
+      let assigned = nextEncoderHandle
+      nextEncoderHandle += 1
+      encoderSessions[assigned] = session
+      return assigned
+    }
+
+    return [
+      "handle": handle,
+      "sampleRate": session.sampleRate,
+      "channels": session.channels,
+      "bitrate": session.bitrate,
+      "frameSize": session.frameSizeMs,
+      "samplesPerFrame": session.samplesPerFrame,
+      "preSkip": session.preSkip
+    ]
+  }
+
+  private func encodeEncoderSession(handle: Int, pcmBytes: Data) throws -> [[String: Any]] {
+    let session: PcmEncoderSession? = withEncoderLock {
+      encoderSessions[handle]
+    }
+
+    guard let session = session else {
+      throw AudioStreamException(
+        code: "ENCODER_CLOSED",
+        message: "Opus encoder is already closed."
+      )
+    }
+
+    return try session.encode(pcmBytes: pcmBytes)
+  }
+
+  private func finishEncoderSession(handle: Int) throws -> [[String: Any]] {
+    let session: PcmEncoderSession? = withEncoderLock {
+      encoderSessions.removeValue(forKey: handle)
+    }
+
+    guard let session = session else {
+      throw AudioStreamException(
+        code: "ENCODER_CLOSED",
+        message: "Opus encoder is already closed."
+      )
+    }
+
+    return try session.finish()
+  }
+
+  private func cancelEncoderSession(handle: Int) {
+    let session: PcmEncoderSession? = withEncoderLock {
+      encoderSessions.removeValue(forKey: handle)
+    }
+
+    session?.cancel()
+  }
+
+  private func cancelAllEncoderSessions() {
+    let sessions: [PcmEncoderSession] = withEncoderLock {
+      let all = Array(encoderSessions.values)
+      encoderSessions.removeAll()
+      return all
+    }
+
+    for session in sessions {
+      session.cancel()
+    }
+  }
+
   private func currentPermissionResponse() -> [String: Any] {
     let status: String
     if #available(iOS 17.0, *) {
@@ -347,6 +443,14 @@ struct IOSAudioSessionConfig: Record {
   @Field var category: String = "record"
   @Field var mode: String = "measurement"
   @Field var options: [String]? = nil
+}
+
+struct OpusEncoderConfigRecord: Record {
+  @Field var sampleRate: Int = 16000
+  @Field var channels: Int = 1
+  @Field var bitrate: Int = 24000
+  @Field var frameSize: Double = 20.0
+  @Field var enableAudioLevel: Bool? = false
 }
 
 final class AudioStreamException: Exception, @unchecked Sendable {

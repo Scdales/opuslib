@@ -96,6 +96,8 @@ export type OpusStreamErrorCode =
   | 'ALREADY_STREAMING'
   | 'PERMISSION_DENIED'
   | 'INVALID_AUDIO_CONFIG'
+  | 'INVALID_PCM_DATA'
+  | 'ENCODER_CLOSED'
   | 'AUDIO_CAPTURE_ERROR'
   | 'OPUS_ENCODING_ERROR'
   | 'STREAM_STOPPED_DURING_START'
@@ -160,4 +162,46 @@ export interface OpusPacketInfo {
   frameCount: number
   durationMs: number
   byteLength: number
+}
+
+export type Pcm16Input = Int16Array | Uint8Array | ArrayBuffer
+
+export interface OpusEncoderConfig {
+  sampleRate?: number
+  channels?: number
+  bitrate?: number
+  frameSize?: number
+  enableAudioLevel?: boolean
+}
+
+export interface ResolvedOpusEncoderConfig {
+  sampleRate: number
+  channels: number
+  bitrate: number
+  frameSize: number
+  enableAudioLevel: boolean
+}
+
+export interface NativeEncoderSessionInfo {
+  handle: number
+  sampleRate: number
+  channels: number
+  bitrate: number
+  frameSize: number
+  samplesPerFrame: number
+  preSkip: number
+}
+
+export interface OpusEncoder {
+  readonly sampleRate: number
+  readonly channels: number
+  readonly bitrate: number
+  readonly frameSize: number
+  readonly samplesPerFrame: number
+  readonly preSkip: number
+  readonly closed: boolean
+  encode(pcm16: Pcm16Input): OpusPacket[]
+  finish(): OpusPacket[]
+  cancel(): void
+  close(): void
 }

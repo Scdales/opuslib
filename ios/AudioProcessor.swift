@@ -156,28 +156,6 @@ class AudioProcessor {
     }
   }
 
-  private func computeMetrics(_ samples: ArraySlice<Int16>) -> (rms: Float, peak: Float) {
-    guard !samples.isEmpty else { return (0, 0) }
-    var sumSquares: Double = 0.0
-    var maxAbs: Double = 0.0
-    for sample in samples {
-      let normalized = abs(Double(sample)) / 32768.0
-      sumSquares += normalized * normalized
-      if normalized > maxAbs {
-        maxAbs = normalized
-      }
-    }
-    let rms = sqrt(sumSquares / Double(samples.count))
-    return (Float(min(1.0, rms)), Float(min(1.0, maxAbs)))
-  }
-
-  private func computeAudioLevel(rms: Float) -> Float {
-    let dB = 20.0 * log10(max(Double(rms), 1e-10))
-    let dbFloor = -35.0
-    let dbCeiling = -6.0
-    return Float(max(0.0, min(1.0, (dB - dbFloor) / (dbCeiling - dbFloor))))
-  }
-
   private func maybeEmitAmplitude(rms: Float, peak: Float, timestampMs: Double) {
     guard enableAmplitudeEvents else { return }
     if lastAmplitudeTime == 0 || (timestampMs - lastAmplitudeTime) >= amplitudeEventInterval {
@@ -241,9 +219,9 @@ class AudioProcessor {
       let nowMs = Date().timeIntervalSince1970 * 1000
       var frameLevel: Float? = nil
       if enableAudioLevel || enableAmplitudeEvents {
-        let metrics = computeMetrics(frameSlice)
+        let metrics = AudioLevelMeter.computeMetrics(frameSlice)
         if enableAudioLevel {
-          frameLevel = computeAudioLevel(rms: metrics.rms)
+          frameLevel = AudioLevelMeter.computeAudioLevel(rms: metrics.rms)
         }
         maybeEmitAmplitude(rms: metrics.rms, peak: metrics.peak, timestampMs: nowMs)
       }
@@ -266,7 +244,7 @@ class AudioProcessor {
     let remainingCount = availableSampleCount()
     if remainingCount > 0 {
       let remainingSlice = pendingSamples[pendingReadOffset..<pendingSamples.count]
-      let level: Float? = enableAudioLevel ? computeAudioLevel(rms: computeMetrics(remainingSlice).rms) : nil
+      let level: Float? = enableAudioLevel ? AudioLevelMeter.computeAudioLevel(remainingSlice) : nil
 
       var padded = [Int16](repeating: 0, count: samplesPerFrame)
       padded.replaceSubrange(0..<remainingCount, with: remainingSlice)

@@ -1,8 +1,10 @@
 import type { AudioConfig } from '../Opuslib.types'
 import {
   normalizeAudioChunkEvent,
+  toPcm16Bytes,
   toUint8Array,
   validateAudioConfig,
+  validateEncoderConfig,
 } from '../validation'
 
 const validSpeechConfig: AudioConfig = {
@@ -286,5 +288,79 @@ describe('normalizeAudioChunkEvent', () => {
     expect(event.frames).toHaveLength(1)
     expect(Array.from(event.frames[0].data)).toEqual([0xaa, 0xbb])
     expect(event.data).toBe(event.frames[0].data)
+  })
+})
+
+describe('validateEncoderConfig', () => {
+  it('fills default mono speech settings when fields are omitted', () => {
+    expect(validateEncoderConfig()).toEqual({
+      sampleRate: 16000,
+      channels: 1,
+      bitrate: 24000,
+      frameSize: 20,
+      enableAudioLevel: false,
+    })
+    expect(validateEncoderConfig({ sampleRate: 48000, bitrate: 32000 })).toEqual(
+      {
+        sampleRate: 48000,
+        channels: 1,
+        bitrate: 32000,
+        frameSize: 20,
+        enableAudioLevel: false,
+      },
+    )
+  })
+
+  it('rejects unsupported channels, sample rates, frame sizes, and bitrates', () => {
+    expect(() => validateEncoderConfig({ channels: 2 })).toThrow(RangeError)
+    expect(() => validateEncoderConfig({ sampleRate: 44100 })).toThrow(
+      RangeError,
+    )
+    expect(() => validateEncoderConfig({ frameSize: 15 })).toThrow(RangeError)
+    expect(() => validateEncoderConfig({ bitrate: 499 })).toThrow(RangeError)
+    expect(() => validateEncoderConfig({ bitrate: 512001 })).toThrow(RangeError)
+  })
+})
+
+describe('toPcm16Bytes', () => {
+  it('returns little-endian byte views for Int16Array, Uint8Array, and ArrayBuffer', () => {
+    const samples = new Int16Array([0x0102, -1])
+    const fromInt16 = toPcm16Bytes(samples)
+    expect(fromInt16).toBeInstanceOf(Uint8Array)
+    expect(Array.from(fromInt16)).toEqual([0x02, 0x01, 0xff, 0xff])
+
+    const bytes = new Uint8Array([0x10, 0x20, 0x30, 0x40])
+    expect(toPcm16Bytes(bytes)).toBe(bytes)
+    expect(Array.from(toPcm16Bytes(bytes.buffer))).toEqual([
+      0x10, 0x20, 0x30, 0x40,
+    ])
+  })
+
+  it('respects subarray byteOffset and rejects odd byte lengths or unsupported types', () => {
+    const backing = new Int16Array([10, 20, 30, 40])
+    const slice = backing.subarray(1, 3)
+    const view = toPcm16Bytes(slice)
+    expect(view.byteLength).toBe(4)
+    expect(new DataView(view.buffer, view.byteOffset, view.byteLength).getInt16(0, true)).toBe(20)
+    expect(new DataView(view.buffer, view.byteOffset, view.byteLength).getInt16(2, true)).toBe(30)
+
+    expect(() => toPcm16Bytes(new Uint8Array(3))).toThrow(RangeError)
+    expect(() => toPcm16Bytes(new ArrayBuffer(1))).toThrow(RangeError)
+    expect(() =>
+      toPcm16Bytes(new Float32Array(2) as unknown as Int16Array),
+    ).toThrow(TypeError)
+    expect(() => toPcm16Bytes(null as unknown as Int16Array)).toThrow(TypeError)
+  })
+
+  it('normalizes Uint8Array subclasses such as Buffer to a plain Uint8Array view preserving byteOffset', () => {
+    class BufferLike extends Uint8Array {}
+    const backing = new Uint8Array([0x00, 0x00, 0x02, 0x01, 0xfe, 0xff, 0x99])
+    const sub = new BufferLike(backing.buffer, 2, 4)
+
+    const view = toPcm16Bytes(sub)
+    expect(view.constructor).toBe(Uint8Array)
+    expect(view.byteOffset).toBe(2)
+    expect(view.byteLength).toBe(4)
+    expect(Array.from(view)).toEqual([0x02, 0x01, 0xfe, 0xff])
   })
 })

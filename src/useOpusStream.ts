@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { OpusStreamError } from './errors'
 import type {
   AudioConfig,
   AudioEndEvent,
   AudioStartedEvent,
   OpusPacket,
   OpusStreamConfigOverrides,
-  OpusStreamErrorCode,
   OpusStreamHandle,
   OpusStreamPreset,
   PermissionResponse,
@@ -39,16 +39,7 @@ const OPTIONAL_CONFIG_KEYS = [
   'iosAudioSession',
 ] as const
 
-export class OpusStreamError extends Error {
-  readonly code: OpusStreamErrorCode | (string & {})
-
-  constructor(code: OpusStreamErrorCode | (string & {}), message: string) {
-    super(message)
-    this.name = 'OpusStreamError'
-    this.code = code
-    Object.setPrototypeOf(this, new.target.prototype)
-  }
-}
+export { OpusStreamError }
 
 function toOpusStreamError(err: unknown): OpusStreamError {
   if (err instanceof OpusStreamError) {

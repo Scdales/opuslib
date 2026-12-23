@@ -1,3 +1,4 @@
+import { OpusStreamError } from './errors'
 import type {
   AmplitudeEvent,
   AudioChunkEvent,
@@ -5,6 +6,9 @@ import type {
   AudioEndEvent,
   AudioStartedEvent,
   ErrorEvent,
+  NativeEncoderSessionInfo,
+  OpusEncoderConfig,
+  OpusFrame,
   OpuslibEvents,
   PermissionResponse,
   Subscription,
@@ -13,10 +17,8 @@ import type {
 const UNSUPPORTED_MESSAGE =
   'Opuslib is not supported on web platform. Use iOS or Android.'
 
-function unsupportedError(): Error & { code: string } {
-  const err = new Error(UNSUPPORTED_MESSAGE) as Error & { code: string }
-  err.code = 'UNSUPPORTED_PLATFORM'
-  return err
+function unsupportedError(): OpusStreamError {
+  return new OpusStreamError('UNSUPPORTED_PLATFORM', UNSUPPORTED_MESSAGE)
 }
 
 const noopSubscription = (): Subscription => ({
@@ -72,6 +74,22 @@ export default {
   },
 
   resumeStreaming: (): void => {
+    throw unsupportedError()
+  },
+
+  createEncoder: (_config?: OpusEncoderConfig): NativeEncoderSessionInfo => {
+    throw unsupportedError()
+  },
+
+  encodeEncoder: (_handle: number, _pcmBytes: Uint8Array): OpusFrame[] => {
+    throw unsupportedError()
+  },
+
+  finishEncoder: (_handle: number): OpusFrame[] => {
+    throw unsupportedError()
+  },
+
+  cancelEncoder: (_handle: number): void => {
     throw unsupportedError()
   },
 

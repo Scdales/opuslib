@@ -20,6 +20,18 @@ jest.mock('expo', () => {
     stopStreaming: jest.fn().mockResolvedValue(undefined),
     pauseStreaming: jest.fn(),
     resumeStreaming: jest.fn(),
+    createEncoder: jest.fn(() => ({
+      handle: 1,
+      sampleRate: 16000,
+      channels: 1,
+      bitrate: 24000,
+      frameSize: 20,
+      samplesPerFrame: 320,
+      preSkip: 104,
+    })),
+    encodeEncoder: jest.fn(() => []),
+    finishEncoder: jest.fn(() => []),
+    cancelEncoder: jest.fn(),
     addListener: jest.fn(() => subscription),
   }
   return {
@@ -39,6 +51,10 @@ const expoMock = jest.requireMock('expo') as {
     stopStreaming: jest.Mock
     pauseStreaming: jest.Mock
     resumeStreaming: jest.Mock
+    createEncoder: jest.Mock
+    encodeEncoder: jest.Mock
+    finishEncoder: jest.Mock
+    cancelEncoder: jest.Mock
     addListener: jest.Mock
   }
   __subscription: { remove: jest.Mock }
@@ -192,6 +208,42 @@ describe('OpuslibModule (native wrapper)', () => {
       const sub = Opuslib.addErrorListener(jest.fn())
       sub.remove()
       expect(expoMock.__subscription.remove).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('standalone encoder bridge', () => {
+    it('validates defaults and normalizes ArrayBuffer payloads returned from encodeEncoder and finishEncoder', () => {
+      const info = Opuslib.createEncoder({ bitrate: 32000 })
+      expect(expoMock.__nativeModule.createEncoder).toHaveBeenCalledWith({
+        sampleRate: 16000,
+        channels: 1,
+        bitrate: 32000,
+        frameSize: 20,
+        enableAudioLevel: false,
+      })
+      expect(info.handle).toBe(1)
+
+      const encodedBuf = new Uint8Array([0x78, 0xaa]).buffer
+      expoMock.__nativeModule.encodeEncoder.mockReturnValueOnce([
+        { data: encodedBuf, audioLevel: 0.4 },
+      ])
+      const encoded = Opuslib.encodeEncoder(1, new Uint8Array(4))
+      expect(encoded).toHaveLength(1)
+      expect(encoded[0].data).toBeInstanceOf(Uint8Array)
+      expect(Array.from(encoded[0].data)).toEqual([0x78, 0xaa])
+      expect(encoded[0].audioLevel).toBe(0.4)
+
+      const tailBuf = new Uint8Array([0x78, 0xbb]).buffer
+      expoMock.__nativeModule.finishEncoder.mockReturnValueOnce([
+        { data: tailBuf },
+      ])
+      const finished = Opuslib.finishEncoder(1)
+      expect(finished).toHaveLength(1)
+      expect(finished[0].data).toBeInstanceOf(Uint8Array)
+      expect(Array.from(finished[0].data)).toEqual([0x78, 0xbb])
+
+      Opuslib.cancelEncoder(1)
+      expect(expoMock.__nativeModule.cancelEncoder).toHaveBeenCalledWith(1)
     })
   })
 })

@@ -56,6 +56,7 @@ See the runnable [example app](example/App.tsx) (live Opus vs PCM16 byte counter
 
 - **Opus 1.6.1** - Latest codec version compiled from the [official source](https://opus-codec.org/downloads/)
 - **`useOpusStream` hook** - Speech preset (16 kHz mono, 24 kbps, 20 ms), automatic permission handling, per-packet callbacks, and flush-aware `stop()`
+- **Standalone PCM encoder (`createOpusEncoder`)** - Stateful native Opus encoding for existing PCM16 audio pipelines (`expo-audio`, custom recorders, VAD) without opening a microphone session or requiring mic permission
 - **Thread-safe native encoding** - Capture and Opus encoding run on separate threads, keeping the real-time audio thread unblocked
 - **High compression, low latency** - 24 kbps speech is ~91% smaller than 16 kHz mono PCM16 with 20 ms frames
 - **Audio level metering** - Optional per-frame level (0.0-1.0) via `enableAudioLevel` and periodic RMS/peak `amplitude` events
@@ -160,6 +161,102 @@ function Recorder({ socket }: { socket: WebSocket }) {
 }
 ```
 
+### Standalone PCM Encoder: `createOpusEncoder`
+
+If your app already owns audio capture (for example with `expo-audio`, a custom recorder, or a VAD/DSP pipeline), use `createOpusEncoder` to encode PCM16 buffers directly without opening a second microphone session or requesting microphone permission:
+
+```ts
+import { createOpusEncoder } from 'opuslib';
+
+const encoder = createOpusEncoder({
+  sampleRate: 16000,
+  channels: 1,
+  bitrate: 24000,
+});
+
+try {
+  for (const buffer of pcm16Buffers) {
+    for (const packet of encoder.encode(buffer)) {
+      socket.send(packet.data);
+    }
+  }
+
+  // Silence-pads and flushes any trailing partial frame, then releases native resources
+  for (const packet of encoder.finish()) {
+    socket.send(packet.data);
+  }
+} finally {
+  // Safe no-op if finish() already succeeded; releases native memory if an error occurred
+  encoder.cancel();
+}
+```
+
+**Required sample format:** signed 16-bit integer PCM, little-endian (`PCM16` / `s16le`), mono (`1` channel), at the configured `sampleRate` (`8000`, `12000`, `16000`, `24000`, or `48000` Hz). `encode()` accepts `Int16Array`, `Uint8Array` (even byte length), or `ArrayBuffer` (even byte length). Uneven buffer sizes are buffered internally across calls so every emitted `OpusPacket` contains one complete frame.
+
+<details>
+<summary><strong>Example: Piping <code>expo-audio</code> (<code>useAudioStream</code>) into <code>createOpusEncoder</code></strong></summary>
+
+```tsx
+import { useEffect, useRef } from 'react';
+import { requestRecordingPermissionsAsync, useAudioStream } from 'expo-audio';
+import { createOpusEncoder, type OpusEncoder } from 'opuslib';
+
+export function useExpoAudioOpus(socket: WebSocket) {
+  const encoderRef = useRef<OpusEncoder | null>(null);
+
+  const { stream, isStreaming } = useAudioStream({
+    sampleRate: 16000,
+    channels: 1,
+    encoding: 'int16', // 2 bytes/sample little-endian signed PCM16
+    onBuffer: (buffer) => {
+      if (!encoderRef.current) {
+        // Use buffer.sampleRate in case the hardware delivers a different Opus-supported rate
+        encoderRef.current = createOpusEncoder({
+          sampleRate: buffer.sampleRate,
+          channels: 1,
+          bitrate: 24000,
+        });
+      }
+      for (const packet of encoderRef.current.encode(buffer.data)) {
+        socket.send(packet.data);
+      }
+    },
+  });
+
+  useEffect(() => {
+    return () => {
+      encoderRef.current?.cancel();
+      encoderRef.current = null;
+    };
+  }, []);
+
+  const start = async () => {
+    const { granted } = await requestRecordingPermissionsAsync();
+    if (!granted) return;
+    await stream.start();
+  };
+
+  const stop = () => {
+    stream.stop();
+    const encoder = encoderRef.current;
+    encoderRef.current = null;
+    if (encoder) {
+      try {
+        for (const packet of encoder.finish()) {
+          socket.send(packet.data);
+        }
+      } finally {
+        encoder.cancel();
+      }
+    }
+  };
+
+  return { start, stop, isStreaming };
+}
+```
+
+</details>
+
 <details>
 <summary><strong>Low-Level Event API (outside React)</strong></summary>
 
@@ -262,6 +359,41 @@ interface OpusPacket {
 
 Attempting to start a second concurrent stream rejects with an `OpusStreamError` whose `code` is `'ALREADY_STREAMING'`. `stream.stop()` resolves with the `AudioEndEvent` only after native capture finishes flushing and all trailing packets have been passed to `onPacket`.
 
+### Standalone Encoder: `createOpusEncoder(config?)`
+
+Creates an independent, stateful native Opus encoder session. Does not require microphone permission and can run concurrently with other encoders or `useOpusStream`.
+
+```typescript
+interface OpusEncoderConfig {
+  sampleRate?: number;        // 8000, 12000, 16000 (default), 24000, or 48000
+  channels?: number;          // 1 (mono, default; stereo is not yet supported)
+  bitrate?: number;           // 500-512000 bps (default: 24000)
+  frameSize?: number;         // 2.5, 5, 10, 20 (default), 40, or 60 ms
+  enableAudioLevel?: boolean; // Compute 0.0-1.0 audioLevel on each OpusPacket (default: false)
+}
+
+type Pcm16Input = Int16Array | Uint8Array | ArrayBuffer;
+
+interface OpusEncoder {
+  readonly sampleRate: number;
+  readonly channels: number;
+  readonly bitrate: number;
+  readonly frameSize: number;
+  readonly samplesPerFrame: number;
+  readonly preSkip: number;
+  readonly closed: boolean;
+  encode(pcm16: Pcm16Input): OpusPacket[];
+  finish(): OpusPacket[];
+  cancel(): void;
+  close(): void;
+}
+```
+
+- **`encode(pcm16)`**: Appends mono little-endian PCM16 samples, encodes all complete frames into `OpusPacket[]` (matching the exact shape emitted by `useOpusStream`), and retains any remaining samples for the next call. Empty buffers return `[]`. Odd byte lengths on `Uint8Array` / `ArrayBuffer` throw `RangeError`.
+- **`finish()`**: If partial samples remain in the buffer, silence-pads the tail to `samplesPerFrame`, emits the final `OpusPacket`, and immediately releases native encoder resources. Returns `[]` if no partial samples remain.
+- **`cancel()` / `close()`**: Discards any buffered samples without encoding and immediately releases native encoder resources. Idempotent and safe to call in a `finally` block after `finish()`.
+- Calling `encode()` or `finish()` on a closed encoder throws `OpusStreamError` with `code: 'ENCODER_CLOSED'`.
+
 ### Helper: `inspectOpusPacket(packet: Uint8Array)`
 
 Validates RFC 6716 framing and parses the Table-of-Contents (TOC) header of a raw Opus packet without needing a decoder:
@@ -335,6 +467,7 @@ Stop capture and release resources, or pause/resume while keeping capture resour
 | Capability | iOS | Android | Web |
 | --- | --- | --- | --- |
 | Live mono microphone capture (`channels: 1`) | Supported | Supported | Not supported |
+| Standalone PCM16 encoder (`createOpusEncoder`) | Supported | Supported | Not supported |
 | Sample rates (`8`, `12`, `16`, `24`, `48` kHz) | Supported | Supported | Not supported |
 | Frame sizes (`2.5`, `5`, `10`, `20`, `40`, `60` ms) | Supported | Supported | Not supported |
 | Frame batching (`framesPerCallback`) | Supported | Supported | Not supported |

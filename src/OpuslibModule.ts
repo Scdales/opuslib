@@ -7,14 +7,22 @@ import type {
   AudioEndEvent,
   AudioStartedEvent,
   ErrorEvent,
+  NativeEncoderSessionInfo,
+  OpusEncoderConfig,
+  OpusFrame,
   OpuslibEvents,
   PermissionResponse,
+  ResolvedOpusEncoderConfig,
   Subscription,
 } from './Opuslib.types'
 import {
   type RawAudioChunkEvent,
+  type RawOpusFrame,
   normalizeAudioChunkEvent,
+  normalizeEncodedFrames,
+  toPcm16Bytes,
   validateAudioConfig,
+  validateEncoderConfig,
 } from './validation'
 
 declare class OpuslibModuleType extends NativeModule<OpuslibEvents> {
@@ -24,6 +32,10 @@ declare class OpuslibModuleType extends NativeModule<OpuslibEvents> {
   stopStreaming(): Promise<void>
   pauseStreaming(): void
   resumeStreaming(): void
+  createEncoder(config: ResolvedOpusEncoderConfig): NativeEncoderSessionInfo
+  encodeEncoder(handle: number, pcmBytes: Uint8Array): RawOpusFrame[]
+  finishEncoder(handle: number): RawOpusFrame[]
+  cancelEncoder(handle: number): void
 }
 
 const OpuslibModule = requireNativeModule<OpuslibModuleType>('Opuslib')
@@ -77,6 +89,21 @@ export default {
   pauseStreaming: (): void => OpuslibModule.pauseStreaming(),
 
   resumeStreaming: (): void => OpuslibModule.resumeStreaming(),
+
+  createEncoder: (config?: OpusEncoderConfig): NativeEncoderSessionInfo => {
+    const validated = validateEncoderConfig(config)
+    return OpuslibModule.createEncoder(validated)
+  },
+
+  encodeEncoder: (handle: number, pcmBytes: Uint8Array): OpusFrame[] =>
+    normalizeEncodedFrames(
+      OpuslibModule.encodeEncoder(handle, toPcm16Bytes(pcmBytes)),
+    ),
+
+  finishEncoder: (handle: number): OpusFrame[] =>
+    normalizeEncodedFrames(OpuslibModule.finishEncoder(handle)),
+
+  cancelEncoder: (handle: number): void => OpuslibModule.cancelEncoder(handle),
 
   addListener,
 
