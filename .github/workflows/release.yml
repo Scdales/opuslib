@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Verify & Publish to npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Verify tag matches package and Android versions
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          GRADLE_VERSION="$(sed -n "s/^[[:space:]]*version = '\\([^']*\\)'[[:space:]]*\$/\\1/p" android/build.gradle | head -n 1)"
+          GRADLE_VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName "\([^"]*\)"[[:space:]]*$/\1/p' android/build.gradle | head -n 1)"
+
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag ($TAG_VERSION) does not match package.json version ($PKG_VERSION)" >&2
+            exit 1
+          fi
+          if [ "$TAG_VERSION" != "$GRADLE_VERSION" ] || [ "$TAG_VERSION" != "$GRADLE_VERSION_NAME" ]; then
+            echo "Tag ($TAG_VERSION) does not match android/build.gradle ($GRADLE_VERSION / $GRADLE_VERSION_NAME)" >&2
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run prepare
+      - run: npm run lint
+      - run: npm test
+        env:
+          CI: true
+      - run: node scripts/check-tarball.mjs --skip-prepare
+      - name: Smoke-test Expo config plugin entry point
+        run: |
+          node -e "const p = require('./app.plugin.js'); const fn = p.default || p; if (typeof fn !== 'function') process.exit(1); const cfg = fn({ name: 'release', slug: 'release' }); if (!cfg.mods?.ios || !cfg.mods?.android) process.exit(1);"
+
+      - name: Publish package with npm provenance
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$TAG_VERSION" == *-* ]]; then
+            npm publish --provenance --access public --tag next
+          else
+            npm publish --provenance --access public
+          fi
