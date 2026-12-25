@@ -8,12 +8,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
-import kotlin.math.log10
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 data class EncodedFrame(
   val data: ByteArray,
@@ -227,28 +223,6 @@ class AudioProcessor(private val config: AudioConfig) {
     pendingEnd += samples.size
   }
 
-  private fun computeMetrics(samples: ShortArray, offset: Int, length: Int): Pair<Float, Float> {
-    if (length <= 0) return 0f to 0f
-    var sumSquares = 0.0
-    var maxAbs = 0.0
-    for (i in offset until (offset + length)) {
-      val normalized = abs(samples[i].toDouble()) / 32768.0
-      sumSquares += normalized * normalized
-      if (normalized > maxAbs) {
-        maxAbs = normalized
-      }
-    }
-    val rms = sqrt(sumSquares / length)
-    return min(1.0, rms).toFloat() to min(1.0, maxAbs).toFloat()
-  }
-
-  private fun computeAudioLevel(rms: Float): Float {
-    val dB = 20.0 * log10(max(rms.toDouble(), 1e-10))
-    val dbFloor = -35.0
-    val dbCeiling = -6.0
-    return max(0.0, min(1.0, (dB - dbFloor) / (dbCeiling - dbFloor))).toFloat()
-  }
-
   private fun maybeEmitAmplitude(rms: Float, peak: Float, timestampMs: Double) {
     if (!enableAmplitudeEvents) return
     if (lastAmplitudeTime == 0.0 || (timestampMs - lastAmplitudeTime) >= amplitudeEventInterval) {
@@ -309,9 +283,9 @@ class AudioProcessor(private val config: AudioConfig) {
       val nowMs = System.currentTimeMillis().toDouble()
       var frameLevel: Float? = null
       if (enableAudioLevel || enableAmplitudeEvents) {
-        val (rms, peak) = computeMetrics(frameBuffer, 0, frameBuffer.size)
+        val (rms, peak) = AudioLevelMeter.computeMetrics(frameBuffer, 0, frameBuffer.size)
         if (enableAudioLevel) {
-          frameLevel = computeAudioLevel(rms)
+          frameLevel = AudioLevelMeter.computeAudioLevel(rms)
         }
         maybeEmitAmplitude(rms, peak, nowMs)
       }
@@ -337,8 +311,7 @@ class AudioProcessor(private val config: AudioConfig) {
     val remaining = availableSampleCount()
     if (remaining > 0) {
       val unpaddedLevel: Float? = if (enableAudioLevel) {
-        val (rms, _) = computeMetrics(pendingBuffer, pendingStart, remaining)
-        computeAudioLevel(rms)
+        AudioLevelMeter.computeAudioLevel(pendingBuffer, pendingStart, remaining)
       } else null
 
       System.arraycopy(pendingBuffer, pendingStart, frameBuffer, 0, remaining)

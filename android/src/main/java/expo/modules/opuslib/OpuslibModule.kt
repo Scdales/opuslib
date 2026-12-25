@@ -13,6 +13,9 @@ import expo.modules.kotlin.records.Record
 
 class OpuslibModule : Module() {
   private val stateLock = Any()
+  private val encoderLock = Any()
+  private val encoderSessions = mutableMapOf<Int, PcmEncoderSession>()
+  private var nextEncoderHandle = 1
   private var audioRecordManager: AudioRecordManager? = null
   private var isStreaming = false
 
@@ -53,8 +56,25 @@ class OpuslibModule : Module() {
       resumeStreaming()
     }
 
+    Function("createEncoder") { config: OpusEncoderConfigRecord ->
+      createEncoderSession(config)
+    }
+
+    Function("encodeEncoder") { handle: Int, pcmBytes: ByteArray ->
+      encodeEncoderSession(handle, pcmBytes)
+    }
+
+    Function("finishEncoder") { handle: Int ->
+      finishEncoderSession(handle)
+    }
+
+    Function("cancelEncoder") { handle: Int ->
+      cancelEncoderSession(handle)
+    }
+
     OnDestroy {
       stopStreaming()
+      cancelAllEncoderSessions()
     }
   }
 
@@ -206,6 +226,58 @@ class OpuslibModule : Module() {
     }
     manager?.resume()
   }
+
+  private fun createEncoderSession(config: OpusEncoderConfigRecord): Map<String, Any> {
+    val session = PcmEncoderSession(config)
+    val handle = synchronized(encoderLock) {
+      val assigned = nextEncoderHandle++
+      encoderSessions[assigned] = session
+      assigned
+    }
+    return mapOf(
+      "handle" to handle,
+      "sampleRate" to session.sampleRate,
+      "channels" to session.channels,
+      "bitrate" to session.bitrate,
+      "frameSize" to session.frameSizeMs,
+      "samplesPerFrame" to session.samplesPerFrame,
+      "preSkip" to session.preSkip
+    )
+  }
+
+  private fun encodeEncoderSession(handle: Int, pcmBytes: ByteArray): List<Map<String, Any>> {
+    val session = synchronized(encoderLock) {
+      encoderSessions[handle]
+    } ?: throw AudioStreamException("ENCODER_CLOSED", "Opus encoder is already closed.")
+
+    return session.encode(pcmBytes)
+  }
+
+  private fun finishEncoderSession(handle: Int): List<Map<String, Any>> {
+    val session = synchronized(encoderLock) {
+      encoderSessions.remove(handle)
+    } ?: throw AudioStreamException("ENCODER_CLOSED", "Opus encoder is already closed.")
+
+    return session.finish()
+  }
+
+  private fun cancelEncoderSession(handle: Int) {
+    val session = synchronized(encoderLock) {
+      encoderSessions.remove(handle)
+    }
+    session?.cancel()
+  }
+
+  private fun cancelAllEncoderSessions() {
+    val sessions = synchronized(encoderLock) {
+      val all = encoderSessions.values.toList()
+      encoderSessions.clear()
+      all
+    }
+    for (session in sessions) {
+      session.cancel()
+    }
+  }
 }
 
 class AudioConfig : Record {
@@ -241,6 +313,23 @@ class AudioConfig : Record {
 
   @Field
   var saveDebugAudio: Boolean? = false
+}
+
+class OpusEncoderConfigRecord : Record {
+  @Field
+  var sampleRate: Int = 16000
+
+  @Field
+  var channels: Int = 1
+
+  @Field
+  var bitrate: Int = 24000
+
+  @Field
+  var frameSize: Double = 20.0
+
+  @Field
+  var enableAudioLevel: Boolean? = false
 }
 
 class AudioStreamException(code: String, message: String) : CodedException(code, message, null)

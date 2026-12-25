@@ -21,9 +21,15 @@ describe('OpuslibModule (web stub)', () => {
     await expect(OpuslibWeb.stopStreaming()).rejects.toThrow(UNSUPPORTED)
   })
 
-  it('throws synchronously from pauseStreaming and resumeStreaming', () => {
+  it('throws synchronously from pauseStreaming, resumeStreaming, and encoder methods', () => {
     expect(() => OpuslibWeb.pauseStreaming()).toThrow(UNSUPPORTED)
     expect(() => OpuslibWeb.resumeStreaming()).toThrow(UNSUPPORTED)
+    expect(() => OpuslibWeb.createEncoder()).toThrow(UNSUPPORTED)
+    expect(() => OpuslibWeb.encodeEncoder(1, new Uint8Array(4))).toThrow(
+      UNSUPPORTED,
+    )
+    expect(() => OpuslibWeb.finishEncoder(1)).toThrow(UNSUPPORTED)
+    expect(() => OpuslibWeb.cancelEncoder(1)).toThrow(UNSUPPORTED)
   })
 
   it('returns removable no-op subscriptions from every listener', () => {

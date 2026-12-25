@@ -195,4 +195,4 @@ jobs:
           PKG=/tmp/packed-pkg/package
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           clang -fsyntax-only -x objective-c -isysroot "$SDK" -target arm64-apple-ios15.1 -I "$PKG/opus-1.6.1/include" -I "$PKG/ios" "$PKG/ios/OpusCtlHelpers.m"
-          swiftc -parse -target arm64-apple-ios15.1 -sdk "$SDK" "$PKG/ios/OpuslibModule.swift" "$PKG/ios/AudioEngineManager.swift" "$PKG/ios/AudioProcessor.swift" "$PKG/ios/OpusEncoder.swift"
+          swiftc -parse -target arm64-apple-ios15.1 -sdk "$SDK" "$PKG/ios/OpuslibModule.swift" "$PKG/ios/AudioEngineManager.swift" "$PKG/ios/AudioProcessor.swift" "$PKG/ios/OpusEncoder.swift" "$PKG/ios/PcmEncoderSession.swift"
