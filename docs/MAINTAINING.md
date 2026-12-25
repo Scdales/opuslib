@@ -140,17 +140,21 @@ Always run `npm run test:tarball` before publishing to audit the tarball content
 
 ## Versioning & release
 
-Releases are published automatically via `.github/workflows/release.yml` using
-npm Trusted Publishing (OIDC) with `--provenance` whenever a `v*` tag is pushed.
+Releases are staged automatically via `.github/workflows/release.yml` using
+npm Trusted Publishing (OIDC) and `npm stage publish --provenance` whenever a
+`v*` tag is pushed, then approved with 2FA on npmjs.com (or via
+`npm stage approve`) before going live.
 
 ### One-time npm Trusted Publisher setup
 
-On npmjs.com, open `opuslib` -> **Settings** -> **Trusted Publisher** -> **Add a trusted publisher** -> **GitHub Actions**:
+On npmjs.com (`https://www.npmjs.com/package/opuslib/access`), open **Trusted
+Publisher** -> **GitHub Actions**:
 
-- **Owner:** `Scdales`
+- **Organization or user:** `Scdales`
 - **Repository:** `opuslib`
 - **Workflow filename:** `release.yml`
 - **Environment:** (leave blank unless you configure a GitHub Environment)
+- **Allowed actions:** leave **Publish directly** and **Manage dist-tags** unchecked so `npm stage publish` requires 2FA approval before going live.
 
 ### Cutting a release
 
@@ -173,11 +177,14 @@ npm run test:tarball
 # 3. Commit, merge/push to main, then tag the release commit:
 git tag -a v0.x.x -m "Release v0.x.x"
 git push origin v0.x.x
+
+# 4. Approve the staged release with 2FA on npmjs.com (Staged Packages tab)
+#    or via `npm stage approve <stage-id>` (requires npm >= 11.15.0).
 ```
 
 For manual publishing fallback, run `npm publish` locally after the verification
 checks above. Prerelease tags containing `-` (for example `v0.4.0-rc.1`) are
-automatically published under the `next` dist-tag instead of `latest`.
+automatically staged under the `next` dist-tag instead of `latest`.
 
 Keep `android/build.gradle` (`version`, `versionName`, `versionCode`) and
 `CHANGELOG.md` aligned with `package.json` on every release.
