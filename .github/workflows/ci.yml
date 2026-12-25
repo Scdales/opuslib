@@ -104,8 +104,51 @@ jobs:
             /tmp/android-arm64-v8a/libopuslib-jni.so \
             /tmp/android-x86_64/libopuslib-jni.so
 
+  changes:
+    name: Detect Native iOS Changes
+    runs-on: ubuntu-latest
+    outputs:
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        name: Check if iOS CI is required
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            base="HEAD^1"
+          elif [ "$EVENT_NAME" = "push" ] \
+            && [ -n "$PUSH_BEFORE_SHA" ] \
+            && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE_SHA"
+          fi
+
+          run_ios=true
+          changed=""
+          if [ -n "$base" ]; then
+            changed="$(git -c core.quotepath=false diff --no-renames --name-only "$base" HEAD)"
+            if ! grep -Eq '^(ios/|opus-1\.6\.1/|package\.json$|\.npmignore$|\.nvmrc$|\.github/workflows/ci\.yml$)' <<< "$changed"; then
+              run_ios=false
+            fi
+          fi
+
+          echo "ios=$run_ios" >> "$GITHUB_OUTPUT"
+          echo "run_ios=$run_ios"
+          printf '%s\n' "$changed"
+
   ios-native:
     name: iOS XCFramework & Native Syntax
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
