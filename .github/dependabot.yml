@@ -16,3 +16,14 @@ updates:
     groups:
       dev-dependencies:
         dependency-type: development
+    ignore:
+      - dependency-name: expo
+        update-types:
+          - version-update:semver-major
+      - dependency-name: expo-module-scripts
+        update-types:
+          - version-update:semver-major
+      - dependency-name: react-native
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
