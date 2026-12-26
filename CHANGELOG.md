@@ -6,6 +6,37 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+### Added
+
+- Standalone stateful PCM16 encoder (`createOpusEncoder`) for encoding existing
+  mono little-endian PCM16 audio pipelines (`Int16Array`, `Uint8Array`,
+  `ArrayBuffer`, including subarrays and `Buffer`-like `Uint8Array` subclasses)
+  into raw RFC 6716 `OpusPacket` frames without microphone permissions or audio
+  capture sessions.
+- Native iOS (`ios/PcmEncoderSession.swift`) and Android
+  (`android/src/main/java/expo/modules/opuslib/PcmEncoderSession.kt`) encoder
+  sessions with cross-call frame buffering, silence-padded `finish()`,
+  idempotent `cancel()` / `close()`, optional per-frame `audioLevel`, and
+  automatic `OnDestroy` teardown.
+- `validateEncoderConfig`, `DEFAULT_ENCODER_CONFIG`, and `toPcm16Bytes` helpers,
+  plus PCM16 sample format documentation and an `expo-audio` (`useAudioStream`)
+  integration example in `README.md`.
+- Native Opus 1.6.1 C codec tests verifying bit-for-bit packet invariance and
+  decoded duration across single-buffer, irregular-chunk, and single-sample
+  feeding.
+
+### Changed
+
+- Extracted `OpusStreamError` into `src/errors.ts` so `createOpusEncoder` and
+  the web stub have no React dependency, and shared `AudioLevelMeter` between
+  live capture (`AudioProcessor`) and standalone encoding (`PcmEncoderSession`).
+- Switched tag-triggered releases in `.github/workflows/release.yml` to
+  `npm stage publish --provenance` with npm Trusted Publishing, upgraded CI
+  actions to `v7`, gated macOS iOS CI runs on iOS-relevant file changes, and
+  updated devDependencies within SDK 58.
+
 ## [0.3.1] - 2026-12-23
 
 ### Changed
